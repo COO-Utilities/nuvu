@@ -1,0 +1,547 @@
+"""
+nuvu_camera.py
+
+Low-level driver for Nuvu Cameras EMCCD cameras (e.g. HNu 128) built on the
+Nuvu SDK (libnuvu) through ctypes.
+
+Units follow the SDK: times are in milliseconds and temperatures in Celsius.
+"""
+import ctypes
+from typing import Callable, Dict, List, Tuple, Union
+
+import numpy as np
+from hardware_device_base import HardwareSensorBase
+
+from .errors import NC_SUCCESS, error_name
+from .sdk import (NC_AUTO_CHANNEL, NC_AUTO_UNIT, Ampli, DetectorType, Features,
+                  ShutterMode, Temperature, TriggerMode, VersionType, load_library)
+
+# Extra time (ms) added to exposure + waiting + readout for the read timeout,
+# as in the SDK examples.
+TIMEOUT_MARGIN_MS = 1000
+
+
+class NuvuCamera(HardwareSensorBase):
+    """ Driver for a Nuvu camera, using the Nuvu SDK. """
+    # pylint: disable=too-many-instance-attributes, too-many-public-methods
+
+    def __init__(self, log: bool = True, logfile: str = __name__.rsplit(".", 1)[-1],
+                 lib_path: str | None = None, nbr_buffers: int = 4):
+        """ Initialize the camera driver.
+        :param log: If True, log to file
+        :param logfile: name of log file (defaults to nuvu_camera.log)
+        :param lib_path: path to libnuvu.so (defaults to $NUVU_LIB or /opt/NuvuCameras/lib)
+        :param nbr_buffers: number of SDK loop buffers for acquisition (4 recommended)
+        """
+        super().__init__(log, logfile)
+        self.lib_path = lib_path
+        self.nbr_buffers = nbr_buffers
+        self._lib = None
+        self._cam = ctypes.c_void_p()
+        self._last_rc = NC_SUCCESS
+
+        self.unit: int = NC_AUTO_UNIT
+        self.channel: int = NC_AUTO_CHANNEL
+        self.serial_number: str | None = None
+        self.model: str | None = None
+        # recompute the read timeout when exposure, waiting time or readout mode change
+        self.auto_timeout = True
+
+    def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
+                channel: int = NC_AUTO_CHANNEL) -> None:
+        """ Open the camera.
+        :param unit: board type (+ board index), see sdk.CommType; auto-detect by default
+        :param channel: channel on the board; auto-detect by default
+        """
+        if self.is_connected():
+            self.report_warning("Already connected")
+            return
+        if not self._load_library():
+            return
+        cam = ctypes.c_void_p()
+        rc = self._call("ncCamOpen", unit, channel, self.nbr_buffers, ctypes.byref(cam))
+        if rc != NC_SUCCESS:
+            self._set_connected(False)
+            return
+        self._cam = cam
+        self.unit = unit
+        self.channel = channel
+        self._set_connected(True)
+        self.serial_number = self.get_serial_number()
+        self.model = self.get_model()
+        self.report_info(f"Connected to {self.model} {self.serial_number}")
+
+    def disconnect(self) -> None:
+        """ Abort any acquisition and close the camera.
+
+        This does not warm up the detector; call prepare_shutdown() before
+        powering off the camera.
+        """
+        if not self.is_connected():
+            self.report_warning("Already disconnected from device")
+            return
+        if self.is_acquiring():
+            self.abort()
+        self._call("ncCamClose", self._cam)
+        self._cam = ctypes.c_void_p()
+        self._set_connected(False)
+        self.initialized = False
+        self.report_info("Disconnected from camera")
+
+    def initialize(self, readout_mode: int = 1) -> bool:  # pylint: disable=W0221
+        """ Load a readout mode and set up the read timeout.
+        :param readout_mode: readout mode number (1 is the preferred mode, see get_readout_modes())
+        :return: True if successful
+        """
+        if not self.set_readout_mode(readout_mode):
+            self.initialized = False
+            return False
+        self.initialized = True
+        self.report_info(f"Initialized with readout mode {readout_mode}: {self.get_readout_mode()}")
+        return True
+
+    def get_atomic_value(self, item: str = "") -> Union[float, int, str, None]:
+        """ Return a single telemetry value.
+        :param item: one of the keys of telemetry_items()
+        """
+        getter = self.telemetry_items().get(item)
+        if getter is None:
+            self.report_error(f"Unknown item '{item}'")
+            return None
+        return getter()
+
+    def telemetry_items(self) -> Dict[str, Callable]:
+        """ Map of item names accepted by get_atomic_value() to getters. """
+        return {
+            "ccd_temp": lambda: self.get_temperature("ccd"),
+            "controller_temp": lambda: self.get_temperature("controller"),
+            "power_supply_temp": lambda: self.get_temperature("power_supply"),
+            "fpga_temp": lambda: self.get_temperature("fpga"),
+            "heatsink_temp": lambda: self.get_temperature("heatsink"),
+            "target_temp": self.get_target_temperature,
+            "exposure_time": self.get_exposure_time,
+            "waiting_time": self.get_waiting_time,
+            "readout_time": self.get_readout_time,
+            "framerate": self.get_framerate,
+            "em_gain": lambda: self.get_em_gain() if self.is_em_gain_available() else None,
+            "analog_gain": self.get_analog_gain,
+            "analog_offset": self.get_analog_offset,
+        }
+
+    def _send_command(self, command: str, *args, **kwargs) -> bool:  # pylint: disable=W0221
+        """ Call SDK function 'command' on the open camera handle.
+
+        Example: self._send_command("ncCamSetExposureTime", 10.0)
+        :param command: libnuvu function name; the camera handle is passed as first argument
+        :param args: remaining arguments to the function
+        :param kwargs: report (bool), lock (bool), see _call()
+        :return: True if the SDK returned NC_SUCCESS
+        """
+        if not self.is_connected():
+            self.report_error("Camera is not connected")
+            return False
+        return self._call(command, self._cam, *args, **kwargs) == NC_SUCCESS
+
+    def _read_reply(self) -> Union[str, None]:
+        """ Return the result of the last SDK call, e.g. 'NC_SUCCESS' or 'NC_ERROR_GRAB_TIMEOUT'.
+
+        The SDK returns values through output arguments, so there is no reply
+        stream to read; the getters read the output arguments directly.
+        """
+        return error_name(self._last_rc)
+
+    def _load_library(self) -> bool:
+        """ Load libnuvu if not already loaded. """
+        if self._lib is not None:
+            return True
+        try:
+            self._lib = load_library(self.lib_path)
+        except OSError as e:
+            self.report_error(str(e))
+            return False
+        return True
+
+    def _call(self, name: str, *args, report: bool = True, lock: bool = True) -> int:
+        """ Call an SDK function and record its return code.
+        :param name: libnuvu function name
+        :param report: report a non-zero return code as an error
+        :param lock: hold self.lock during the call; blocking calls (image reads,
+            shutdown warm-up) don't, so telemetry can be polled meanwhile
+        :return: SDK return code
+        """
+        func = getattr(self._lib, name)
+        if lock:
+            with self.lock:
+                rc = func(*args)
+        else:
+            rc = func(*args)
+        self._last_rc = rc
+        if rc != NC_SUCCESS and report:
+            self.report_error(f"{name} failed: {error_name(rc)} ({rc})", rc)
+        else:
+            self.report_debug(f"{name} -> {error_name(rc)}")
+        return rc
+
+    def _query(self, command: str, *args, out=(ctypes.c_int,)):
+        """ Call an SDK getter whose trailing arguments are output pointers.
+        :param out: ctypes types of the output arguments
+        :return: the output value, a tuple of values if several, or None on error
+        """
+        values = [t() for t in out]
+        if not self._send_command(command, *args, *(ctypes.byref(v) for v in values)):
+            return None
+        if len(values) == 1:
+            return values[0].value
+        return tuple(v.value for v in values)
+
+    def _param_available(self, feature: Features, setting: int = 0) -> bool:
+        """ True if the camera supports 'feature' in the current readout mode. """
+        return self._send_command("ncCamParamAvailable", int(feature), setting, report=False)
+
+    def list_cameras(self) -> List[Dict[str, Union[str, int]]]:
+        """ List the cameras visible to the SDK (does not need a connection). """
+        if not self._load_library():
+            return []
+        ctrl_list = ctypes.c_void_p()
+        if self._call("ncControllerListOpen", ctypes.byref(ctrl_list)) != NC_SUCCESS:
+            return []
+        cameras = []
+        try:
+            size = ctypes.c_int()
+            self._call("ncControllerListGetSize", ctrl_list, ctypes.byref(size))
+            for i in range(size.value):
+                serial = ctypes.create_string_buffer(64)
+                model = ctypes.create_string_buffer(64)
+                interface = ctypes.create_string_buffer(128)
+                unit, channel = ctypes.c_int(), ctypes.c_int()
+                width, height = ctypes.c_int(), ctypes.c_int()
+                self._call("ncControllerListGetSerial", ctrl_list, i, serial, 64)
+                self._call("ncControllerListGetModel", ctrl_list, i, model, 64)
+                self._call("ncControllerListGetPortUnit", ctrl_list, i, ctypes.byref(unit))
+                self._call("ncControllerListGetPortChannel", ctrl_list, i, ctypes.byref(channel))
+                self._call("ncControllerListGetPortInterface", ctrl_list, i, interface, 128)
+                self._call("ncControllerListGetDetectorSize", ctrl_list, i,
+                           ctypes.byref(width), ctypes.byref(height))
+                cameras.append({"serial": serial.value.decode(), "model": model.value.decode(),
+                                "unit": unit.value, "channel": channel.value,
+                                "interface": interface.value.decode(),
+                                "width": width.value, "height": height.value})
+        finally:
+            self._call("ncControllerListFree", ctrl_list)
+        return cameras
+
+    def get_serial_number(self) -> Union[str, None]:
+        """ Camera serial number. """
+        buf = ctypes.create_string_buffer(64)
+        if not self._send_command("ncCamGetSerialNumber", buf):
+            return None
+        return buf.value.decode()
+
+    def get_model(self) -> Union[str, None]:
+        """ Camera model, e.g. 'HNu128'. """
+        buf = ctypes.create_string_buffer(64)
+        if not self._send_command("ncCamGetModel", buf, 64):
+            return None
+        return buf.value.decode()
+
+    def get_detector_type(self) -> Union[str, None]:
+        """ Detector type, e.g. 'CCD60'. """
+        value = self._query("ncCamGetDetectorType")
+        return None if value is None else DetectorType(value).name
+
+    def get_version(self, version_type: Union[VersionType, str] = VersionType.FIRMWARE
+                    ) -> Union[str, None]:
+        """ Software, firmware, FPGA or hardware version. """
+        version_type = _to_enum(VersionType, version_type)
+        buf = ctypes.create_string_buffer(64)
+        if not self._send_command("ncCamGetVersion", int(version_type), buf, 64):
+            return None
+        return buf.value.decode()
+
+    def get_readout_modes(self) -> List[Dict[str, Union[str, int]]]:
+        """ List all readout modes (numbered from 1). """
+        count = self._query("ncCamGetNbrReadoutModes")
+        modes = []
+        for number in range(1, (count or 0) + 1):
+            mode = self._readout_mode_info("ncCamGetReadoutMode", number)
+            if mode is not None:
+                modes.append(mode)
+        return modes
+
+    def get_readout_mode(self) -> Union[Dict[str, Union[str, int]], None]:
+        """ Current readout mode: number, amplifier and vertical/horizontal frequencies (Hz). """
+        return self._readout_mode_info("ncCamGetCurrentReadoutMode")
+
+    def _readout_mode_info(self, command: str, number: int | None = None):
+        """ Shared body of get_readout_mode() and get_readout_modes(). """
+        mode, ampli = ctypes.c_int(number or 0), ctypes.c_int()
+        ampli_str = ctypes.create_string_buffer(64)
+        vert, horiz = ctypes.c_int(), ctypes.c_int()
+        first = (number,) if number is not None else (ctypes.byref(mode),)
+        if not self._send_command(command, *first, ctypes.byref(ampli), ampli_str,
+                                  ctypes.byref(vert), ctypes.byref(horiz)):
+            return None
+        return {"mode": mode.value, "ampli": Ampli(ampli.value).name,
+                "ampli_name": ampli_str.value.decode(),
+                "vert_freq": vert.value, "horiz_freq": horiz.value}
+
+    def set_readout_mode(self, mode: int) -> bool:
+        """ Load a readout mode.
+
+        This resets EM gain, analog gain/offset, ROI, binning and crop mode, and
+        fails while an acquisition is in progress (call abort() first).
+        """
+        if not self._send_command("ncCamSetReadoutMode", mode):
+            return False
+        self._update_timeout()
+        return True
+
+    def get_readout_time(self) -> Union[float, None]:
+        """ Readout time in ms for the current settings. """
+        return self._query("ncCamGetReadoutTime", out=(ctypes.c_double,))
+
+    def get_framerate(self) -> Union[float, None]:
+        """ Expected frame rate in Hz for the current settings. """
+        return self._query("ncCamGetFramerate", out=(ctypes.c_double,))
+
+    def set_exposure_time(self, exposure_ms: float) -> bool:
+        """ Set the exposure time in ms. """
+        if not self._send_command("ncCamSetExposureTime", exposure_ms):
+            return False
+        self._update_timeout()
+        return True
+
+    def get_exposure_time(self, camera_request: bool = False) -> Union[float, None]:
+        """ Exposure time in ms.
+        :param camera_request: query the camera instead of the value cached by the SDK
+        """
+        return self._query("ncCamGetExposureTime", int(camera_request), out=(ctypes.c_double,))
+
+    def set_waiting_time(self, waiting_ms: float) -> bool:
+        """ Set the waiting time between frames in ms. """
+        if not self._send_command("ncCamSetWaitingTime", waiting_ms):
+            return False
+        self._update_timeout()
+        return True
+
+    def get_waiting_time(self, camera_request: bool = False) -> Union[float, None]:
+        """ Waiting time between frames in ms. """
+        return self._query("ncCamGetWaitingTime", int(camera_request), out=(ctypes.c_double,))
+
+    def set_timeout(self, timeout_ms: int) -> bool:
+        """ Set the image read timeout in ms and stop updating it automatically. """
+        self.auto_timeout = False
+        return self._send_command("ncCamSetTimeout", int(timeout_ms))
+
+    def get_timeout(self) -> Union[int, None]:
+        """ Image read timeout in ms. """
+        return self._query("ncCamGetTimeout")
+
+    def _update_timeout(self) -> None:
+        """ Set the read timeout to exposure + waiting + readout time + margin. """
+        if not self.auto_timeout:
+            return
+        times = (self.get_exposure_time(), self.get_waiting_time(), self.get_readout_time())
+        if None in times:
+            return
+        self._send_command("ncCamSetTimeout", int(sum(times)) + TIMEOUT_MARGIN_MS)
+
+    def set_trigger_mode(self, mode: Union[TriggerMode, str], images_per_trigger: int = 1) -> bool:
+        """ Set the trigger mode.
+        :param mode: sdk.TriggerMode or its name, e.g. 'internal', 'ext_low_high'
+        :param images_per_trigger: only used by EXT_HIGH_LOW and EXT_LOW_HIGH
+        """
+        mode = _to_enum(TriggerMode, mode)
+        return self._send_command("ncCamSetTriggerMode", int(mode), images_per_trigger)
+
+    def get_trigger_mode(self, camera_request: bool = False) -> Union[Tuple[str, int], None]:
+        """ Trigger mode name and images per trigger. """
+        value = self._query("ncCamGetTriggerMode", int(camera_request),
+                            out=(ctypes.c_int, ctypes.c_int))
+        return None if value is None else (TriggerMode(value[0]).name, value[1])
+
+    def set_shutter_mode(self, mode: Union[ShutterMode, str]) -> bool:
+        """ Set the shutter mode: 'open', 'close' or 'auto'. """
+        mode = _to_enum(ShutterMode, mode)
+        return self._send_command("ncCamSetShutterMode", int(mode))
+
+    def get_shutter_mode(self, camera_request: bool = False) -> Union[str, None]:
+        """ Shutter mode name. """
+        value = self._query("ncCamGetShutterMode", int(camera_request))
+        return None if value is None else ShutterMode(value).name
+
+    def set_binning(self, bin_x: int, bin_y: int) -> bool:
+        """ Set on-chip binning.  Fails while an acquisition is in progress. """
+        return self._send_command("ncCamSetBinningMode", bin_x, bin_y)
+
+    def get_binning(self) -> Union[Tuple[int, int], None]:
+        """ Binning in x and y. """
+        return self._query("ncCamGetBinningMode", out=(ctypes.c_int, ctypes.c_int))
+
+    def get_size(self) -> Union[Tuple[int, int], None]:
+        """ Image (width, height) for the current settings, without overscan. """
+        return self._query("ncCamGetSize", out=(ctypes.c_int, ctypes.c_int))
+
+    def is_em_gain_available(self, calibrated: bool = True) -> bool:
+        """ True if the EM gain can be set in the current readout mode.
+
+        The calibrated gain also requires the detector to be within
+        get_calibrated_em_gain_temp_range().
+        """
+        feature = Features.CALIBRATED_EM_GAIN if calibrated else Features.RAW_EM_GAIN
+        return self._param_available(feature)
+
+    def set_em_gain(self, gain: int, calibrated: bool = True) -> bool:
+        """ Set the EM gain.
+        :param calibrated: if True, gain is the actual multiplication factor; if False,
+            it is the raw (uncalibrated) EM gain register value
+        """
+        return self._send_command(_em_gain_command("Set", calibrated), int(gain))
+
+    def get_em_gain(self, calibrated: bool = True, camera_request: bool = False
+                    ) -> Union[int, None]:
+        """ EM gain, calibrated or raw. """
+        return self._query(_em_gain_command("Get", calibrated), int(camera_request))
+
+    def get_em_gain_range(self, calibrated: bool = True) -> Union[Tuple[int, int], None]:
+        """ (min, max) EM gain, calibrated or raw. """
+        return self._query(_em_gain_command("Get", calibrated, "Range"),
+                           out=(ctypes.c_int, ctypes.c_int))
+
+    def get_calibrated_em_gain_temp_range(self) -> Union[Tuple[float, float], None]:
+        """ (min, max) detector temperature in C where the calibrated EM gain is valid. """
+        return self._query("ncCamGetCalibratedEmGainTempRange",
+                           out=(ctypes.c_double, ctypes.c_double))
+
+    def set_analog_gain(self, gain: int) -> bool:
+        """ Set the analog gain. """
+        return self._send_command("ncCamSetAnalogGain", int(gain))
+
+    def get_analog_gain(self, camera_request: bool = False) -> Union[int, None]:
+        """ Analog gain. """
+        return self._query("ncCamGetAnalogGain", int(camera_request))
+
+    def get_analog_gain_range(self) -> Union[Tuple[int, int], None]:
+        """ (min, max) analog gain. """
+        return self._query("ncCamGetAnalogGainRange", out=(ctypes.c_int, ctypes.c_int))
+
+    def set_analog_offset(self, offset: int) -> bool:
+        """ Set the analog offset. """
+        return self._send_command("ncCamSetAnalogOffset", int(offset))
+
+    def get_analog_offset(self, camera_request: bool = False) -> Union[int, None]:
+        """ Analog offset. """
+        return self._query("ncCamGetAnalogOffset", int(camera_request))
+
+    def get_analog_offset_range(self) -> Union[Tuple[int, int], None]:
+        """ (min, max) analog offset. """
+        return self._query("ncCamGetAnalogOffsetRange", out=(ctypes.c_int, ctypes.c_int))
+
+    def get_temperature(self, component: Union[Temperature, str] = Temperature.CCD
+                        ) -> Union[float, None]:
+        """ Temperature in C of 'ccd', 'controller', 'power_supply', 'fpga' or 'heatsink'. """
+        component = _to_enum(Temperature, component)
+        return self._query("ncCamGetComponentTemp", int(component), out=(ctypes.c_double,))
+
+    def set_target_temperature(self, temp_c: float) -> bool:
+        """ Set the detector target temperature in C.  The camera ramps to it at a safe rate. """
+        return self._send_command("ncCamSetTargetDetectorTemp", temp_c)
+
+    def get_target_temperature(self, camera_request: bool = False) -> Union[float, None]:
+        """ Detector target temperature in C. """
+        return self._query("ncCamGetTargetDetectorTemp", int(camera_request),
+                           out=(ctypes.c_double,))
+
+    def get_target_temperature_range(self) -> Union[Tuple[float, float], None]:
+        """ (min, max) detector target temperature in C. """
+        return self._query("ncCamGetTargetDetectorTempRange",
+                           out=(ctypes.c_double, ctypes.c_double))
+
+    def get_safe_shutdown_temperature(self) -> Union[float, None]:
+        """ Detector temperature in C above which the camera can be powered off. """
+        value = self._query("ncCamGetSafeShutdownTemperature",
+                            out=(ctypes.c_double, ctypes.c_int))
+        return None if value is None else value[0]
+
+    def prepare_shutdown(self, blocking: bool = True) -> bool:
+        """ Warm the detector to a safe temperature, close the shutter, reset the
+        EM gain to 1 and stop any acquisition.  Call this before powering off.
+        :param blocking: wait until the detector is at a safe temperature
+        """
+        self.report_info("Preparing camera for shutdown")
+        if not self._send_command("ncCamPrepareShutdown", int(blocking), None, lock=False):
+            return False
+        self.report_info("Camera ready for shutdown" if blocking else "Camera warming up")
+        return True
+
+    def start(self, nbr_images: int = 0) -> bool:
+        """ Start an acquisition of nbr_images (0 for continuous).  Returns immediately. """
+        return self._send_command("ncCamStart", nbr_images)
+
+    def abort(self) -> bool:
+        """ Abort the acquisition in progress. """
+        return self._send_command("ncCamAbort")
+
+    def is_acquiring(self) -> bool:
+        """ True if an acquisition is in progress. """
+        return bool(self._query("ncCamIsAcquiring"))
+
+    def read_image(self, chronological: bool = False) -> Union[np.ndarray, None]:
+        """ Wait for the next image (up to the timeout) and return a copy as a uint16 array.
+        :param chronological: return the oldest unread image instead of the newest,
+            so no frames are skipped if the reader falls behind
+        """
+        size = self.get_size()
+        if size is None:
+            return None
+        width, height = size
+        image = ctypes.POINTER(ctypes.c_uint16)()
+        if chronological:
+            skipped = ctypes.c_int()
+            ok = self._send_command("ncCamReadChronological", ctypes.byref(image),
+                                    ctypes.byref(skipped), lock=False)
+        else:
+            ok = self._send_command("ncCamRead", ctypes.byref(image), lock=False)
+        if not ok:
+            return None
+        # copy out of the SDK loop buffer, which is reused for later frames
+        return np.ctypeslib.as_array(image, shape=(height, width)).copy()
+
+    def acquire(self, nbr_images: int = 1) -> List[np.ndarray]:
+        """ Acquire nbr_images and return them.  Stops at the first read error. """
+        if not self.start(nbr_images):
+            return []
+        images = []
+        for _ in range(nbr_images):
+            image = self.read_image()
+            if image is None:
+                self.abort()
+                break
+            images.append(image)
+        return images
+
+    def get_nbr_dropped_images(self) -> Union[int, None]:
+        """ Number of images dropped since the acquisition started. """
+        return self._query("ncCamGetNbrDroppedImages")
+
+    def flush(self) -> bool:
+        """ Discard images waiting in the read queue. """
+        return self._send_command("ncCamFlushReadQueues")
+
+
+def _em_gain_command(action: str, calibrated: bool, suffix: str = "") -> str:
+    """ SDK EM gain function name, e.g. ncCamSetCalibratedEmGain. """
+    kind = "Calibrated" if calibrated else "Raw"
+    return f"ncCam{action}{kind}EmGain{suffix}"
+
+
+def _to_enum(enum_cls, value):
+    """ Accept an enum member, its value or its (case-insensitive) name. """
+    if isinstance(value, str):
+        try:
+            return enum_cls[value.upper()]
+        except KeyError:
+            names = ", ".join(m.name.lower() for m in enum_cls)
+            raise ValueError(f"Unknown {enum_cls.__name__} '{value}'; "
+                             f"expected one of {names}") from None
+    return enum_cls(value)

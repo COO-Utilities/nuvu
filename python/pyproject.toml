@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nuvu"
+version = "0.1.0"
+description = "Low-level Python driver for Nuvu Cameras EMCCD cameras using the Nuvu SDK"
+authors = [
+    { name="Prakriti Gupta", email="pgupta@caltech.edu" }
+]
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pylint"
+]
+
+[project.urls]
+Repository = "https://github.com/COO-Utilities/nuvu"
+
+[tool.setuptools]
+packages = ["nuvu"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

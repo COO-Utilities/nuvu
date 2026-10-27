@@ -1,0 +1,310 @@
+"""Test NuvuCamera against a fake libnuvu."""
+import ctypes
+
+import numpy as np
+import pytest
+
+from nuvu import NuvuCamera
+from nuvu.errors import NC_SUCCESS
+
+NC_ERROR_CAM_NO_FEATURE = 107
+NC_ERROR_GRAB_TIMEOUT = 214
+
+
+def _set(ref, value):
+    """Write value through a ctypes.byref() output argument."""
+    ref._obj.value = value  # pylint: disable=protected-access
+
+
+class FakeLib:
+    """Minimal stand-in for libnuvu: records calls and fills output arguments."""
+    # pylint: disable=invalid-name, missing-function-docstring, unused-argument
+    # pylint: disable=too-many-arguments, too-many-positional-arguments
+
+    def __init__(self, width=128, height=128):
+        self.calls = []
+        self.width, self.height = width, height
+        self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
+                      "acquiring": 0, "calibrated_em": True, "frame": 0}
+        self.fail = {}
+
+    def __getattr__(self, name):
+        method = getattr(type(self), "_" + name, None)
+        if method is None:
+            raise AttributeError(name)
+
+        def call(*args):
+            self.calls.append((name, args))
+            if name in self.fail:
+                return self.fail[name]
+            return method(self, *args)
+        return call
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+    def _ncCamOpen(self, unit, channel, nbuf, cam_ref):
+        _set(cam_ref, 0x1234)
+        return NC_SUCCESS
+
+    def _ncCamClose(self, cam):
+        return NC_SUCCESS
+
+    def _ncCamGetSerialNumber(self, cam, buf):
+        buf.value = b"SN06283454"
+        return NC_SUCCESS
+
+    def _ncCamGetModel(self, cam, buf, size):
+        buf.value = b"HNu128"
+        return NC_SUCCESS
+
+    def _ncCamSetReadoutMode(self, cam, mode):
+        return NC_SUCCESS
+
+    def _ncCamGetCurrentReadoutMode(self, cam, mode, ampli, ampli_str, vert, horiz):
+        _set(mode, 1)
+        _set(ampli, 1)
+        ampli_str.value = b"EM"
+        _set(vert, 2000000)
+        _set(horiz, 10000000)
+        return NC_SUCCESS
+
+    def _ncCamSetExposureTime(self, cam, value):
+        self.state["exposure"] = value
+        return NC_SUCCESS
+
+    def _ncCamGetExposureTime(self, cam, request, ref):
+        _set(ref, self.state["exposure"])
+        return NC_SUCCESS
+
+    def _ncCamSetWaitingTime(self, cam, value):
+        self.state["waiting"] = value
+        return NC_SUCCESS
+
+    def _ncCamGetWaitingTime(self, cam, request, ref):
+        _set(ref, self.state["waiting"])
+        return NC_SUCCESS
+
+    def _ncCamGetReadoutTime(self, cam, ref):
+        _set(ref, self.state["readout"])
+        return NC_SUCCESS
+
+    def _ncCamSetTimeout(self, cam, value):
+        self.state["timeout"] = value
+        return NC_SUCCESS
+
+    def _ncCamGetTimeout(self, cam, ref):
+        _set(ref, self.state["timeout"])
+        return NC_SUCCESS
+
+    def _ncCamGetComponentTemp(self, cam, component, ref):
+        _set(ref, [-60.0, 30.0, 35.0, 40.0, 20.0][component])
+        return NC_SUCCESS
+
+    def _ncCamParamAvailable(self, cam, feature, setting):
+        if feature == 12 and self.state["calibrated_em"]:
+            return NC_SUCCESS
+        return NC_ERROR_CAM_NO_FEATURE
+
+    def _ncCamSetCalibratedEmGain(self, cam, gain):
+        return NC_SUCCESS
+
+    def _ncCamGetCalibratedEmGain(self, cam, request, ref):
+        _set(ref, 100)
+        return NC_SUCCESS
+
+    def _ncCamSetRawEmGain(self, cam, gain):
+        return NC_SUCCESS
+
+    def _ncCamSetTriggerMode(self, cam, mode, nbr):
+        return NC_SUCCESS
+
+    def _ncCamStart(self, cam, nbr):
+        self.state["acquiring"] = 1
+        return NC_SUCCESS
+
+    def _ncCamAbort(self, cam):
+        self.state["acquiring"] = 0
+        return NC_SUCCESS
+
+    def _ncCamIsAcquiring(self, cam, ref):
+        _set(ref, self.state["acquiring"])
+        return NC_SUCCESS
+
+    def _ncCamGetSize(self, cam, width, height):
+        _set(width, self.width)
+        _set(height, self.height)
+        return NC_SUCCESS
+
+    def _ncCamRead(self, cam, image_ref):
+        self.state["frame"] += 1
+        n = self.width * self.height
+        self._buf = (ctypes.c_uint16 * n)(*([self.state["frame"]] * n))  # pylint: disable=W0201
+        # point the caller's NcImage* at our buffer
+        ctypes.pointer(image_ref._obj)[0] = ctypes.cast(  # pylint: disable=protected-access
+            self._buf, ctypes.POINTER(ctypes.c_uint16))
+        return NC_SUCCESS
+
+    def _ncControllerListOpen(self, ref):
+        _set(ref, 0x99)
+        return NC_SUCCESS
+
+    def _ncControllerListGetSize(self, ctrl, ref):
+        _set(ref, 1)
+        return NC_SUCCESS
+
+    def _ncControllerListGetSerial(self, ctrl, i, buf, size):
+        buf.value = b"SN06283454"
+        return NC_SUCCESS
+
+    def _ncControllerListGetModel(self, ctrl, i, buf, size):
+        buf.value = b"HNu128"
+        return NC_SUCCESS
+
+    def _ncControllerListGetPortUnit(self, ctrl, i, ref):
+        _set(ref, 0)
+        return NC_SUCCESS
+
+    def _ncControllerListGetPortChannel(self, ctrl, i, ref):
+        _set(ref, 0)
+        return NC_SUCCESS
+
+    def _ncControllerListGetPortInterface(self, ctrl, i, buf, size):
+        buf.value = b"EDT"
+        return NC_SUCCESS
+
+    def _ncControllerListGetDetectorSize(self, ctrl, i, width, height):
+        _set(width, 128)
+        _set(height, 128)
+        return NC_SUCCESS
+
+    def _ncControllerListFree(self, ctrl):
+        return NC_SUCCESS
+
+
+@pytest.fixture(name="fake")
+def fixture_fake():
+    """Fake SDK."""
+    return FakeLib()
+
+
+@pytest.fixture(name="camera")
+def fixture_camera(fake):
+    """Connected camera on the fake SDK."""
+    cam = NuvuCamera(log=False)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    return cam
+
+
+def test_connect(camera, fake):
+    """Test connect opens the camera and reads its identity."""
+    assert camera.connected
+    assert camera.serial_number == "SN06283454"
+    assert camera.model == "HNu128"
+    assert fake.calls[0][0] == "ncCamOpen"
+
+
+def test_initialize_sets_timeout(camera, fake):
+    """Test initialize loads the readout mode and sets the read timeout."""
+    assert camera.initialize(readout_mode=1)
+    assert camera.initialized
+    assert ("ncCamSetReadoutMode", (camera._cam, 1)) in fake.calls  # pylint: disable=W0212
+    assert fake.state["timeout"] == 5 + 1000
+
+
+def test_exposure_updates_timeout(camera, fake):
+    """Test the timeout follows exposure and waiting time."""
+    assert camera.set_exposure_time(2000.0)
+    assert camera.set_waiting_time(100.0)
+    assert camera.get_exposure_time() == 2000.0
+    assert fake.state["timeout"] == 2000 + 100 + 5 + 1000
+
+
+def test_manual_timeout_disables_auto(camera, fake):
+    """Test set_timeout stops automatic timeout updates."""
+    assert camera.set_timeout(60000)
+    camera.set_exposure_time(10.0)
+    assert fake.state["timeout"] == 60000
+
+
+def test_temperatures(camera):
+    """Test component temperatures and telemetry items."""
+    assert camera.get_temperature() == -60.0
+    assert camera.get_temperature("fpga") == 40.0
+    assert camera.get_atomic_value("ccd_temp") == -60.0
+    assert camera.get_atomic_value("heatsink_temp") == 20.0
+
+
+def test_sdk_error_is_reported(camera, fake):
+    """Test a failing SDK call returns None and sets the status."""
+    fake.fail["ncCamGetComponentTemp"] = NC_ERROR_GRAB_TIMEOUT
+    assert camera.get_temperature() is None
+    assert camera.status == NC_ERROR_GRAB_TIMEOUT
+    assert camera._read_reply() == "NC_ERROR_GRAB_TIMEOUT"  # pylint: disable=W0212
+
+
+def test_em_gain(camera, fake):
+    """Test calibrated and raw EM gain use the right SDK functions."""
+    assert camera.is_em_gain_available()
+    assert camera.set_em_gain(100)
+    assert camera.get_em_gain() == 100
+    assert camera.set_em_gain(500, calibrated=False)
+    assert "ncCamSetCalibratedEmGain" in fake.names()
+    assert "ncCamSetRawEmGain" in fake.names()
+
+
+def test_em_gain_telemetry_when_unavailable(camera, fake):
+    """Test em_gain telemetry is None, not an error, when unavailable."""
+    fake.state["calibrated_em"] = False
+    assert camera.get_atomic_value("em_gain") is None
+    assert camera.status == 0
+
+
+def test_trigger_mode_by_name(camera, fake):
+    """Test enum arguments accept names."""
+    assert camera.set_trigger_mode("ext_low_high", images_per_trigger=5)
+    assert ("ncCamSetTriggerMode", (camera._cam, 1, 5)) in fake.calls  # pylint: disable=W0212
+    with pytest.raises(ValueError):
+        camera.set_trigger_mode("sideways")
+
+
+def test_read_image(camera):
+    """Test images are copied out of the SDK buffer with the right shape."""
+    first = camera.read_image()
+    second = camera.read_image()
+    assert first.shape == (128, 128)
+    assert first.dtype == np.uint16
+    assert first[0, 0] == 1 and second[0, 0] == 2
+
+
+def test_acquire(camera, fake):
+    """Test acquire starts and reads n images."""
+    images = camera.acquire(3)
+    assert len(images) == 3
+    assert ("ncCamStart", (camera._cam, 3)) in fake.calls  # pylint: disable=W0212
+
+
+def test_acquire_aborts_on_timeout(camera, fake):
+    """Test acquire aborts when a read fails."""
+    fake.fail["ncCamRead"] = NC_ERROR_GRAB_TIMEOUT
+    assert camera.acquire(2) == []
+    assert "ncCamAbort" in fake.names()
+
+
+def test_disconnect_aborts_and_closes(camera, fake):
+    """Test disconnect stops an acquisition and closes the camera."""
+    camera.start()
+    camera.disconnect()
+    assert not camera.connected
+    assert fake.names()[-2:] == ["ncCamAbort", "ncCamClose"]
+
+
+def test_list_cameras(fake):
+    """Test camera enumeration."""
+    cam = NuvuCamera(log=False)
+    cam._lib = fake  # pylint: disable=protected-access
+    cameras = cam.list_cameras()
+    assert cameras == [{"serial": "SN06283454", "model": "HNu128", "unit": 0, "channel": 0,
+                        "interface": "EDT", "width": 128, "height": 128}]
+    assert fake.names()[-1] == "ncControllerListFree"
