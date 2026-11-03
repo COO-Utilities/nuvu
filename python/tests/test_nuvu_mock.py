@@ -138,6 +138,10 @@ class FakeLib:
         _set(ref, self.state["acquiring"])
         return NC_SUCCESS
 
+    def _ncCamGetFramerateNominal(self, cam, request, ref):
+        _set(ref, 250.0)
+        return NC_SUCCESS
+
     def _ncCamGetSize(self, cam, width, height):
         _set(width, self.width)
         _set(height, self.height)
@@ -376,3 +380,10 @@ def test_disconnect_idle_does_not_abort(camera, fake):
     """Test disconnect does not abort a camera the SDK reports as idle."""
     camera.disconnect()
     assert "ncCamAbort" not in fake.names()
+
+
+def test_framerate_nominal(camera, fake):
+    """Test the nominal frame rate is read with the camera_request flag."""
+    assert camera.get_framerate_nominal(camera_request=True) == 250.0
+    name, args = fake.calls[-1]
+    assert (name, args[1]) == ("ncCamGetFramerateNominal", 1)

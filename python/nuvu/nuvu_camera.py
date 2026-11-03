@@ -307,8 +307,13 @@ class NuvuCamera(HardwareSensorBase):
         return self._query("ncCamGetReadoutTime", out=(ctypes.c_double,))
 
     def get_framerate(self) -> Union[float, None]:
-        """ Expected frame rate in Hz for the current settings. """
+        """ Measured frame rate in Hz; 0 when not acquiring. """
         return self._query("ncCamGetFramerate", out=(ctypes.c_double,))
+
+    def get_framerate_nominal(self, camera_request: bool = False) -> float | None:
+        """ Frame rate in Hz the current settings give in internal trigger mode. """
+        return self._query("ncCamGetFramerateNominal", int(camera_request),
+                           out=(ctypes.c_double,))
 
     def set_exposure_time(self, exposure_ms: float) -> bool:
         """ Set the exposure time in ms. """
@@ -548,7 +553,11 @@ class NuvuCamera(HardwareSensorBase):
         return images
 
     def get_nbr_dropped_images(self) -> Union[int, None]:
-        """ Number of images dropped since the acquisition started. """
+        """ Number of images dropped since the acquisition started.
+
+        Always 0 on SDK 4.12.0 (Nuvu known issue); compare get_framerate() with
+        get_framerate_nominal() instead.
+        """
         return self._query("ncCamGetNbrDroppedImages")
 
     def flush(self) -> bool:

@@ -164,6 +164,7 @@ PROTOTYPES = {
     "ncCamGetReadoutMode": [c_void_p, c_int, _INT_P, c_char_p, _INT_P, _INT_P],
     "ncCamGetNbrReadoutModes": [c_void_p, _INT_P],
     "ncCamGetFramerate": [c_void_p, _DBL_P],
+    "ncCamGetFramerateNominal": [c_void_p, c_int, _DBL_P],
     "ncCamGetReadoutTime": [c_void_p, _DBL_P],
     "ncCamSetExposureTime": [c_void_p, c_double],
     "ncCamGetExposureTime": [c_void_p, c_int, _DBL_P],
