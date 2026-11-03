@@ -47,6 +47,7 @@ print(camera.get_temperature("ccd"))
 
 camera.set_exposure_time(100.0)     # ms; read timeout follows automatically
 camera.set_em_gain(100)             # calibrated gain; needs an EM readout mode and a cold detector
+                                    # at most camera.em_gain_limit (1000)
 camera.set_shutter_mode("open")
 
 images = camera.acquire(10)         # list of 128x128 uint16 arrays

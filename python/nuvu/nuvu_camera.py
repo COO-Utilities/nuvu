@@ -20,6 +20,9 @@ from .sdk import (NC_AUTO_CHANNEL, NC_AUTO_UNIT, Ampli, DetectorType, Features,
 # as in the SDK examples.
 TIMEOUT_MARGIN_MS = 1000
 
+# Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
+EM_GAIN_LIMIT = 1000
+
 
 class NuvuCamera(HardwareSensorBase):
     """ Driver for a Nuvu camera, using the Nuvu SDK. """
@@ -46,6 +49,8 @@ class NuvuCamera(HardwareSensorBase):
         self.model: str | None = None
         # recompute the read timeout when exposure, waiting time or readout mode change
         self.auto_timeout = True
+        self.em_gain_limit: int = EM_GAIN_LIMIT
+        self.allow_raw_em_gain: bool = False
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:
@@ -399,9 +404,18 @@ class NuvuCamera(HardwareSensorBase):
 
     def set_em_gain(self, gain: int, calibrated: bool = True) -> bool:
         """ Set the EM gain.
+
+        Refused above em_gain_limit, and for raw gain unless allow_raw_em_gain is True.
+
         :param calibrated: if True, gain is the actual multiplication factor; if False,
             it is the raw (uncalibrated) EM gain register value
         """
+        if not calibrated and not self.allow_raw_em_gain:
+            self.report_error("Raw EM gain is disabled; set allow_raw_em_gain to use it")
+            return False
+        if calibrated and gain > self.em_gain_limit:
+            self.report_error(f"EM gain {gain} is above the limit {self.em_gain_limit}")
+            return False
         return self._send_command(_em_gain_command("Set", calibrated), int(gain))
 
     def get_em_gain(self, calibrated: bool = True, camera_request: bool = False

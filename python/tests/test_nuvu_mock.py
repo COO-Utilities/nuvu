@@ -266,9 +266,27 @@ def test_em_gain(camera, fake):
     assert camera.is_em_gain_available()
     assert camera.set_em_gain(100)
     assert camera.get_em_gain() == 100
+    camera.allow_raw_em_gain = True
     assert camera.set_em_gain(500, calibrated=False)
     assert "ncCamSetCalibratedEmGain" in fake.names()
     assert "ncCamSetRawEmGain" in fake.names()
+
+
+def test_em_gain_limit(camera, fake):
+    """Test calibrated EM gain is refused above the limit without calling the SDK."""
+    assert camera.em_gain_limit == 1000
+    assert camera.set_em_gain(1000)
+    fake.calls.clear()
+    assert not camera.set_em_gain(1001)
+    camera.em_gain_limit = 10
+    assert not camera.set_em_gain(20)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+
+
+def test_raw_em_gain_refused_by_default(camera, fake):
+    """Test raw EM gain is refused unless explicitly allowed."""
+    assert not camera.set_em_gain(5, calibrated=False)
+    assert "ncCamSetRawEmGain" not in fake.names()
 
 
 def test_em_gain_telemetry_when_unavailable(camera, fake):
