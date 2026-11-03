@@ -1,7 +1,7 @@
 """
 sdk.py
 
-ctypes bindings for the Nuvu Cameras SDK (libnuvu), written against SDK 4.2.1.
+ctypes bindings for the Nuvu Cameras SDK (libnuvu), written against SDK 4.12.0.
 
 Only the functions used by the driver are prototyped here; see nc_api.h in the
 SDK for the full API.  Any libnuvu function can still be reached through
@@ -50,7 +50,9 @@ class DetectorType(IntEnum):
     CCD207_10 = 4
     CCD207_40 = 5
     CCD220 = 6
-    UNKNOWN_CCD = 7
+    S10200_02_01 = 7
+    S10202_16_01 = 8
+    UNKNOWN_CCD = 9
 
 
 class Features(IntEnum):
@@ -217,7 +219,8 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
     errors = []
     for candidate in filter(None, candidates):
         try:
-            lib = ctypes.CDLL(candidate)
+            # The SDK plugins (nc_grab_edt.so) need libnuvu's own symbols
+            lib = ctypes.CDLL(candidate, mode=ctypes.RTLD_GLOBAL)
             break
         except OSError as e:
             errors.append(f"{candidate}: {e}")

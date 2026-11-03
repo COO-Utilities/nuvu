@@ -15,7 +15,7 @@ Times are in milliseconds and temperatures in Celsius, as in the SDK.
 
 ## Requirements
 
-- Linux with the Nuvu SDK installed (`vendor/NuvuSW_4.2.1-Ubuntu_18.04.1-NuPixel.tgz`).
+- Linux with the Nuvu SDK 4.12.0 installed (`NuvuSW_NuPixel_4.12.0_ubuntu-22.04_x86_64.tar.gz`).
   The driver looks for `libnuvu.so` in `$NUVU_LIB`, then `/opt/NuvuCameras/lib`,
   then the system library path. The user must be in the `nuvu-cameras` group
   created by the installer.

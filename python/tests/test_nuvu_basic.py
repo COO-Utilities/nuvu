@@ -1,5 +1,9 @@
 """Perform basic tests that need neither a camera nor the SDK."""
-from nuvu import NuvuCamera
+import ctypes
+
+import pytest
+
+from nuvu import NuvuCamera, sdk
 
 
 def test_not_connected():
@@ -33,3 +37,16 @@ def test_unknown_atomic_value():
     """Test unknown telemetry item."""
     camera = NuvuCamera(log=False)
     assert camera.get_atomic_value("bogus") is None
+
+
+def test_library_loaded_global(monkeypatch: pytest.MonkeyPatch):
+    """Test libnuvu is loaded RTLD_GLOBAL so its plugins can resolve its nc:: symbols."""
+    modes = []
+
+    def recording_cdll(_path: str, mode: int = ctypes.DEFAULT_MODE) -> object:
+        modes.append(mode)
+        return object()
+
+    monkeypatch.setattr(sdk.ctypes, "CDLL", recording_cdll)
+    sdk.load_library("/opt/NuvuCameras/lib/libnuvu.so")
+    assert modes == [ctypes.RTLD_GLOBAL]
