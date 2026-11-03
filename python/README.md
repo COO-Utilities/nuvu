@@ -40,8 +40,9 @@ from nuvu import NuvuCamera
 camera = NuvuCamera()
 print(camera.list_cameras())
 
-camera.connect()                    # auto-detects the camera
-camera.initialize(readout_mode=1)   # see camera.get_readout_modes()
+camera.connect()                    # auto-detects the camera and selects readout mode 1;
+                                    # the SDK also sets the camera's default target (-60 C)
+camera.initialize(readout_mode=2)   # optional: another mode, see camera.get_readout_modes()
 
 camera.set_target_temperature(-60)
 print(camera.get_temperature("ccd"))
