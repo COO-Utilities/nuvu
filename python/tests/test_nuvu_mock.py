@@ -235,6 +235,16 @@ def test_manual_timeout_disables_auto(camera, fake):
     assert fake.state["timeout"] == 60000
 
 
+def test_auto_timeout_restored(camera, fake):
+    """Test use_auto_timeout recomputes the timeout and follows exposure again."""
+    camera.set_timeout(60000)
+    camera.set_exposure_time(10.0)
+    assert camera.use_auto_timeout()
+    assert fake.state["timeout"] == 10 + 5 + 1000
+    camera.set_exposure_time(500.0)
+    assert fake.state["timeout"] == 500 + 5 + 1000
+
+
 def test_temperatures(camera):
     """Test component temperatures and telemetry items."""
     assert camera.get_temperature() == -60.0

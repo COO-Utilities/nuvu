@@ -338,14 +338,19 @@ class NuvuCamera(HardwareSensorBase):
         """ Image read timeout in ms. """
         return self._query("ncCamGetTimeout")
 
-    def _update_timeout(self) -> None:
+    def use_auto_timeout(self) -> bool:
+        """ Turn the automatic read timeout back on and apply it now. """
+        self.auto_timeout = True
+        return self._update_timeout()
+
+    def _update_timeout(self) -> bool:
         """ Set the read timeout to exposure + waiting + readout time + margin. """
         if not self.auto_timeout:
-            return
+            return False
         times = (self.get_exposure_time(), self.get_waiting_time(), self.get_readout_time())
         if None in times:
-            return
-        self._send_command("ncCamSetTimeout", int(sum(times)) + TIMEOUT_MARGIN_MS)
+            return False
+        return self._send_command("ncCamSetTimeout", int(sum(times)) + TIMEOUT_MARGIN_MS)
 
     def set_trigger_mode(self, mode: Union[TriggerMode, str], images_per_trigger: int = 1) -> bool:
         """ Set the trigger mode.
