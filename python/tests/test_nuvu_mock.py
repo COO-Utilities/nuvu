@@ -25,7 +25,8 @@ class FakeLib:
         self.calls = []
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
-                      "acquiring": 0, "calibrated_em": True, "frame": 0}
+                      "acquiring": 0, "calibrated_em": True, "frame": 0,
+                      "safe_temp": -60.0, "dont_care": 0}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -125,6 +126,12 @@ class FakeLib:
 
     def _ncCamAbort(self, cam):
         self.state["acquiring"] = 0
+        return NC_SUCCESS
+
+    def _ncCamGetSafeShutdownTemperature(self, cam, temp_ref, dont_care_ref):
+        if not self.state["dont_care"]:
+            _set(temp_ref, self.state["safe_temp"])
+        _set(dont_care_ref, self.state["dont_care"])
         return NC_SUCCESS
 
     def _ncCamIsAcquiring(self, cam, ref):
@@ -308,3 +315,16 @@ def test_list_cameras(fake):
     assert cameras == [{"serial": "SN06283454", "model": "HNu128", "unit": 0, "channel": 0,
                         "interface": "EDT", "width": 128, "height": 128}]
     assert fake.names()[-1] == "ncControllerListFree"
+
+
+def test_safe_shutdown_temperature(camera, fake):
+    """Test the safe shutdown temperature is returned when the camera reports one."""
+    assert camera.get_safe_shutdown_temperature() == -60.0
+    fake.state["dont_care"] = 1
+    assert camera.get_safe_shutdown_temperature() is None
+
+
+def test_safe_shutdown_temperature_query_fails(camera, fake):
+    """Test a failed query gives None, never a temperature."""
+    fake.fail["ncCamGetSafeShutdownTemperature"] = 1
+    assert camera.get_safe_shutdown_temperature() is None

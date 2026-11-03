@@ -458,10 +458,16 @@ class NuvuCamera(HardwareSensorBase):
                            out=(ctypes.c_double, ctypes.c_double))
 
     def get_safe_shutdown_temperature(self) -> Union[float, None]:
-        """ Detector temperature in C above which the camera can be powered off. """
+        """ Detector temperature in C above which the camera can be powered off.
+
+        None if the query fails or the camera reports no safe shutdown temperature.
+        """
         value = self._query("ncCamGetSafeShutdownTemperature",
                             out=(ctypes.c_double, ctypes.c_int))
-        return None if value is None else value[0]
+        if value is None:
+            return None
+        temperature, dont_care = value
+        return None if dont_care else temperature
 
     def prepare_shutdown(self, blocking: bool = True) -> bool:
         """ Warm the detector to a safe temperature, close the shutter, reset the
