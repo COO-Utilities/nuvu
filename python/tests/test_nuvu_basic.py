@@ -48,5 +48,21 @@ def test_library_loaded_global(monkeypatch: pytest.MonkeyPatch):
         return object()
 
     monkeypatch.setattr(sdk.ctypes, "CDLL", recording_cdll)
+    monkeypatch.setattr(sdk, "_is_mapped", lambda _name: False)
     sdk.load_library("/opt/NuvuCameras/lib/libnuvu.so")
     assert modes == [ctypes.RTLD_GLOBAL]
+
+
+def test_library_refused_after_libstdcxx(monkeypatch: pytest.MonkeyPatch):
+    """Test libnuvu is refused once a system libstdc++ is loaded ahead of it."""
+    monkeypatch.setattr(sdk.ctypes, "CDLL", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(sdk, "_is_mapped", lambda name: name == "libstdc++.so")
+    with pytest.raises(OSError, match="before libstdc"):
+        sdk.load_library("/opt/NuvuCameras/lib/libnuvu.so")
+
+
+def test_library_reloaded_after_libstdcxx(monkeypatch: pytest.MonkeyPatch):
+    """Test libnuvu loads again when it was mapped before libstdc++."""
+    monkeypatch.setattr(sdk.ctypes, "CDLL", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(sdk, "_is_mapped", lambda _name: True)
+    assert sdk.load_library("/opt/NuvuCameras/lib/libnuvu.so") is not None

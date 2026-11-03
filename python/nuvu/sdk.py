@@ -8,6 +8,7 @@ SDK for the full API.  Any libnuvu function can still be reached through
 NuvuCamera._send_command(), but un-prototyped functions get ctypes' default
 argument conversion, so pass explicit ctypes values to them.
 """
+import contextlib
 import ctypes
 import ctypes.util
 import os
@@ -212,6 +213,11 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
         install location (/opt/NuvuCameras/lib) and then the system library path.
     :raises OSError: if the library cannot be found or loaded.
     """
+    # libnuvu's static libstdc++ can't format or parse numbers if a system libstdc++ was
+    # loaded first, so every camera reply fails its checksum (NC_ERROR_COM_CSUM_SENT)
+    if _is_mapped("libstdc++.so") and not _is_mapped("libnuvu.so"):
+        raise OSError("libnuvu must be loaded before libstdc++, which numpy loads: import "
+                      "nuvu before numpy, or set LD_PRELOAD to the libnuvu.so path")
     if path:
         candidates = [path]
     else:
@@ -234,3 +240,17 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
             func.argtypes = argtypes
             func.restype = c_int
     return lib
+
+
+def preload_library() -> None:
+    """Load libnuvu if it is installed; NuvuCamera reports a missing one on connect."""
+    with contextlib.suppress(OSError):
+        load_library()
+
+
+def _is_mapped(name: str) -> bool:
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            return any(name in line for line in maps)
+    except OSError:
+        return False

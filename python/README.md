@@ -19,6 +19,7 @@ Times are in milliseconds and temperatures in Celsius, as in the SDK.
   The driver looks for `libnuvu.so` in `$NUVU_LIB`, then `/opt/NuvuCameras/lib`,
   then the system library path. The user must be in the `nuvu-cameras` group
   created by the installer.
+- Import `nuvu` before numpy: libnuvu fails if numpy's libstdc++ is loaded first.
 - Python >= 3.10
 - Base class from https://github.com/COO-Utilities/hardware_device_base (installed automatically)
 
