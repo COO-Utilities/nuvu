@@ -80,7 +80,8 @@ class NuvuCamera(HardwareSensorBase):
         if not self.is_connected():
             self.report_warning("Already disconnected from device")
             return
-        if self.is_acquiring():
+        # Abort when the state is unknown (None) too
+        if self.is_acquiring() is not False:
             self.abort()
         self._call("ncCamClose", self._cam)
         self._cam = ctypes.c_void_p()
@@ -488,9 +489,10 @@ class NuvuCamera(HardwareSensorBase):
         """ Abort the acquisition in progress. """
         return self._send_command("ncCamAbort")
 
-    def is_acquiring(self) -> bool:
-        """ True if an acquisition is in progress. """
-        return bool(self._query("ncCamIsAcquiring"))
+    def is_acquiring(self) -> bool | None:
+        """ True if an acquisition is in progress, None if the SDK query failed. """
+        value = self._query("ncCamIsAcquiring")
+        return None if value is None else bool(value)
 
     def read_image(self, chronological: bool = False) -> Union[np.ndarray, None]:
         """ Wait for the next image (up to the timeout) and return a copy as a uint16 array.

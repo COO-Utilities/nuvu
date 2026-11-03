@@ -328,3 +328,23 @@ def test_safe_shutdown_temperature_query_fails(camera, fake):
     """Test a failed query gives None, never a temperature."""
     fake.fail["ncCamGetSafeShutdownTemperature"] = 1
     assert camera.get_safe_shutdown_temperature() is None
+
+
+def test_acquisition_state_unknown(camera, fake):
+    """Test a failed acquisition query is reported as unknown, not as idle."""
+    fake.fail["ncCamIsAcquiring"] = 1
+    assert camera.is_acquiring() is None
+
+
+def test_disconnect_aborts_when_state_unknown(camera, fake):
+    """Test disconnect aborts before closing when the acquisition state is unknown."""
+    fake.fail["ncCamIsAcquiring"] = 1
+    camera.disconnect()
+    names = fake.names()
+    assert names.index("ncCamAbort") < names.index("ncCamClose")
+
+
+def test_disconnect_idle_does_not_abort(camera, fake):
+    """Test disconnect does not abort a camera the SDK reports as idle."""
+    camera.disconnect()
+    assert "ncCamAbort" not in fake.names()
