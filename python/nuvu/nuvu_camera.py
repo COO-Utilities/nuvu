@@ -20,6 +20,9 @@ from .sdk import (NC_AUTO_CHANNEL, NC_AUTO_UNIT, Ampli, DetectorType, Features,
 # as in the SDK examples.
 TIMEOUT_MARGIN_MS = 1000
 
+# Nuvu's preferred readout mode, valid on every camera (SDK examples)
+DEFAULT_READOUT_MODE = 1
+
 # Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
 EM_GAIN_LIMIT = 1000
 
@@ -54,7 +57,7 @@ class NuvuCamera(HardwareSensorBase):
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:
-        """ Open the camera.
+        """ Open the camera and select the default readout mode.
         :param unit: board type (+ board index), see sdk.CommType; auto-detect by default
         :param channel: channel on the board; auto-detect by default
         """
@@ -75,6 +78,8 @@ class NuvuCamera(HardwareSensorBase):
         self.serial_number = self.get_serial_number()
         self.model = self.get_model()
         self.report_info(f"Connected to {self.model} {self.serial_number}")
+        # The SDK opens with no readout mode, and some camera queries then crash it
+        self.set_readout_mode(DEFAULT_READOUT_MODE)
 
     def disconnect(self) -> None:
         """ Abort any acquisition and close the camera.
@@ -94,7 +99,7 @@ class NuvuCamera(HardwareSensorBase):
         self.initialized = False
         self.report_info("Disconnected from camera")
 
-    def initialize(self, readout_mode: int = 1) -> bool:  # pylint: disable=W0221
+    def initialize(self, readout_mode: int = DEFAULT_READOUT_MODE) -> bool:  # pylint: disable=W0221
         """ Load a readout mode and set up the read timeout.
         :param readout_mode: readout mode number (1 is the preferred mode, see get_readout_modes())
         :return: True if successful

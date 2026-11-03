@@ -214,6 +214,7 @@ def test_connect(camera, fake):
     assert camera.serial_number == "SN06283454"
     assert camera.model == "HNu128"
     assert fake.calls[0][0] == "ncCamOpen"
+    assert [args[1] for name, args in fake.calls if name == "ncCamSetReadoutMode"] == [1]
 
 
 def test_initialize_sets_timeout(camera, fake):
