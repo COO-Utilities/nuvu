@@ -55,13 +55,22 @@ class NuvuCamera(HardwareSensorBase):
     """ Driver for a Nuvu camera, using the Nuvu SDK. """
     # pylint: disable=too-many-instance-attributes, too-many-public-methods
 
-    def __init__(self, log: bool = True, logfile: str = __name__.rsplit(".", 1)[-1],
-                 lib_path: str | None = None, nbr_buffers: int = 4):
+    def __init__(self, log: bool = True,  # pylint: disable=too-many-arguments
+                 logfile: str = __name__.rsplit(".", 1)[-1],
+                 lib_path: str | None = None, nbr_buffers: int = 4, *,
+                 em_gain_limit: int = EM_GAIN_LIMIT, allow_raw_em_gain: bool = False,
+                 em_gain_requires_cold: bool = True,
+                 em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP):
         """ Initialize the camera driver.
         :param log: If True, log to file
         :param logfile: name of log file (defaults to nuvu_camera.log)
         :param lib_path: path to libnuvu.so (defaults to $NUVU_LIB or /opt/NuvuCameras/lib)
         :param nbr_buffers: number of SDK loop buffers for acquisition (4 recommended)
+        :param em_gain_limit: highest calibrated EM gain set_em_gain() accepts
+        :param allow_raw_em_gain: accept raw (uncalibrated) EM gain in set_em_gain()
+        :param em_gain_requires_cold: refuse EM gain above its minimum while the CCD is
+            warmer than em_gain_max_ccd_temp
+        :param em_gain_max_ccd_temp: warmest CCD temperature in C that counts as cold
         """
         super().__init__(log, logfile)
         self.lib_path = lib_path
@@ -76,11 +85,10 @@ class NuvuCamera(HardwareSensorBase):
         self.model: str | None = None
         # recompute the read timeout when exposure, waiting time or readout mode change
         self.auto_timeout = True
-        self.em_gain_limit: int = EM_GAIN_LIMIT
-        self.allow_raw_em_gain: bool = False
-        # Refuse EM gain above its minimum while the CCD is warmer than em_gain_max_ccd_temp
-        self.em_gain_requires_cold: bool = True
-        self.em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP
+        self.em_gain_limit = em_gain_limit
+        self.allow_raw_em_gain = allow_raw_em_gain
+        self.em_gain_requires_cold = em_gain_requires_cold
+        self.em_gain_max_ccd_temp = em_gain_max_ccd_temp
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:

@@ -339,6 +339,21 @@ def test_em_gain_refused_when_temperature_unknown(camera, fake):
     assert "ncCamSetCalibratedEmGain" not in fake.names()
 
 
+def test_em_gain_settings_from_constructor(fake):
+    """Test the EM gain settings come from constructor arguments, with safe defaults."""
+    default = NuvuCamera(log=False)
+    assert (default.em_gain_limit, default.allow_raw_em_gain) == (1000, False)
+    assert (default.em_gain_requires_cold, default.em_gain_max_ccd_temp) == (True, -30.0)
+    cam = NuvuCamera(log=False, em_gain_limit=100, allow_raw_em_gain=True,
+                     em_gain_requires_cold=False, em_gain_max_ccd_temp=-60.0)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    fake.state["ccd_temp"] = 10.0
+    assert not cam.set_em_gain(101)
+    assert cam.set_em_gain(100)
+    assert cam.set_em_gain(5, calibrated=False)
+
+
 def test_em_gain_cold_guard_can_be_disabled(camera, fake):
     """Test em_gain_requires_cold turns the guard off and on again."""
     fake.state["ccd_temp"] = 10.0
