@@ -15,10 +15,11 @@ Times are in milliseconds and temperatures in Celsius, as in the SDK.
 
 ## Requirements
 
-- Linux with the Nuvu SDK installed (`vendor/NuvuSW_4.2.1-Ubuntu_18.04.1-NuPixel.tgz`).
+- Linux with the Nuvu SDK 4.12.0 installed (`NuvuSW_NuPixel_4.12.0_ubuntu-22.04_x86_64.tar.gz`).
   The driver looks for `libnuvu.so` in `$NUVU_LIB`, then `/opt/NuvuCameras/lib`,
   then the system library path. The user must be in the `nuvu-cameras` group
   created by the installer.
+- Import `nuvu` before numpy: libnuvu fails if numpy's libstdc++ is loaded first.
 - Python >= 3.10
 - Base class from https://github.com/COO-Utilities/hardware_device_base (installed automatically)
 
@@ -39,14 +40,16 @@ from nuvu import NuvuCamera
 camera = NuvuCamera()
 print(camera.list_cameras())
 
-camera.connect()                    # auto-detects the camera
-camera.initialize(readout_mode=1)   # see camera.get_readout_modes()
+camera.connect()                    # auto-detects the camera and selects readout mode 1;
+                                    # the SDK also sets the camera's default target (-60 C)
+camera.initialize(readout_mode=2)   # optional: another mode, see camera.get_readout_modes()
 
 camera.set_target_temperature(-60)
 print(camera.get_temperature("ccd"))
 
 camera.set_exposure_time(100.0)     # ms; read timeout follows automatically
 camera.set_em_gain(100)             # calibrated gain; needs an EM readout mode and a cold detector
+                                    # at most camera.em_gain_limit (1000)
 camera.set_shutter_mode("open")
 
 images = camera.acquire(10)         # list of 128x128 uint16 arrays

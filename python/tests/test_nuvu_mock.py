@@ -25,7 +25,8 @@ class FakeLib:
         self.calls = []
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
-                      "acquiring": 0, "calibrated_em": True, "frame": 0}
+                      "acquiring": 0, "calibrated_em": True, "frame": 0,
+                      "safe_temp": -60.0, "dont_care": 0}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -127,8 +128,18 @@ class FakeLib:
         self.state["acquiring"] = 0
         return NC_SUCCESS
 
+    def _ncCamGetSafeShutdownTemperature(self, cam, temp_ref, dont_care_ref):
+        if not self.state["dont_care"]:
+            _set(temp_ref, self.state["safe_temp"])
+        _set(dont_care_ref, self.state["dont_care"])
+        return NC_SUCCESS
+
     def _ncCamIsAcquiring(self, cam, ref):
         _set(ref, self.state["acquiring"])
+        return NC_SUCCESS
+
+    def _ncCamGetFramerateNominal(self, cam, request, ref):
+        _set(ref, 250.0)
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
@@ -203,6 +214,7 @@ def test_connect(camera, fake):
     assert camera.serial_number == "SN06283454"
     assert camera.model == "HNu128"
     assert fake.calls[0][0] == "ncCamOpen"
+    assert [args[1] for name, args in fake.calls if name == "ncCamSetReadoutMode"] == [1]
 
 
 def test_initialize_sets_timeout(camera, fake):
@@ -228,6 +240,16 @@ def test_manual_timeout_disables_auto(camera, fake):
     assert fake.state["timeout"] == 60000
 
 
+def test_auto_timeout_restored(camera, fake):
+    """Test use_auto_timeout recomputes the timeout and follows exposure again."""
+    camera.set_timeout(60000)
+    camera.set_exposure_time(10.0)
+    assert camera.use_auto_timeout()
+    assert fake.state["timeout"] == 10 + 5 + 1000
+    camera.set_exposure_time(500.0)
+    assert fake.state["timeout"] == 500 + 5 + 1000
+
+
 def test_temperatures(camera):
     """Test component temperatures and telemetry items."""
     assert camera.get_temperature() == -60.0
@@ -249,9 +271,27 @@ def test_em_gain(camera, fake):
     assert camera.is_em_gain_available()
     assert camera.set_em_gain(100)
     assert camera.get_em_gain() == 100
+    camera.allow_raw_em_gain = True
     assert camera.set_em_gain(500, calibrated=False)
     assert "ncCamSetCalibratedEmGain" in fake.names()
     assert "ncCamSetRawEmGain" in fake.names()
+
+
+def test_em_gain_limit(camera, fake):
+    """Test calibrated EM gain is refused above the limit without calling the SDK."""
+    assert camera.em_gain_limit == 1000
+    assert camera.set_em_gain(1000)
+    fake.calls.clear()
+    assert not camera.set_em_gain(1001)
+    camera.em_gain_limit = 10
+    assert not camera.set_em_gain(20)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+
+
+def test_raw_em_gain_refused_by_default(camera, fake):
+    """Test raw EM gain is refused unless explicitly allowed."""
+    assert not camera.set_em_gain(5, calibrated=False)
+    assert "ncCamSetRawEmGain" not in fake.names()
 
 
 def test_em_gain_telemetry_when_unavailable(camera, fake):
@@ -308,3 +348,43 @@ def test_list_cameras(fake):
     assert cameras == [{"serial": "SN06283454", "model": "HNu128", "unit": 0, "channel": 0,
                         "interface": "EDT", "width": 128, "height": 128}]
     assert fake.names()[-1] == "ncControllerListFree"
+
+
+def test_safe_shutdown_temperature(camera, fake):
+    """Test the safe shutdown temperature is returned when the camera reports one."""
+    assert camera.get_safe_shutdown_temperature() == -60.0
+    fake.state["dont_care"] = 1
+    assert camera.get_safe_shutdown_temperature() is None
+
+
+def test_safe_shutdown_temperature_query_fails(camera, fake):
+    """Test a failed query gives None, never a temperature."""
+    fake.fail["ncCamGetSafeShutdownTemperature"] = 1
+    assert camera.get_safe_shutdown_temperature() is None
+
+
+def test_acquisition_state_unknown(camera, fake):
+    """Test a failed acquisition query is reported as unknown, not as idle."""
+    fake.fail["ncCamIsAcquiring"] = 1
+    assert camera.is_acquiring() is None
+
+
+def test_disconnect_aborts_when_state_unknown(camera, fake):
+    """Test disconnect aborts before closing when the acquisition state is unknown."""
+    fake.fail["ncCamIsAcquiring"] = 1
+    camera.disconnect()
+    names = fake.names()
+    assert names.index("ncCamAbort") < names.index("ncCamClose")
+
+
+def test_disconnect_idle_does_not_abort(camera, fake):
+    """Test disconnect does not abort a camera the SDK reports as idle."""
+    camera.disconnect()
+    assert "ncCamAbort" not in fake.names()
+
+
+def test_framerate_nominal(camera, fake):
+    """Test the nominal frame rate is read with the camera_request flag."""
+    assert camera.get_framerate_nominal(camera_request=True) == 250.0
+    name, args = fake.calls[-1]
+    assert (name, args[1]) == ("ncCamGetFramerateNominal", 1)

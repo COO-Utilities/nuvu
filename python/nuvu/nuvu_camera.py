@@ -20,6 +20,12 @@ from .sdk import (NC_AUTO_CHANNEL, NC_AUTO_UNIT, Ampli, DetectorType, Features,
 # as in the SDK examples.
 TIMEOUT_MARGIN_MS = 1000
 
+# Nuvu's preferred readout mode, valid on every camera (SDK examples)
+DEFAULT_READOUT_MODE = 1
+
+# Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
+EM_GAIN_LIMIT = 1000
+
 
 class NuvuCamera(HardwareSensorBase):
     """ Driver for a Nuvu camera, using the Nuvu SDK. """
@@ -46,10 +52,12 @@ class NuvuCamera(HardwareSensorBase):
         self.model: str | None = None
         # recompute the read timeout when exposure, waiting time or readout mode change
         self.auto_timeout = True
+        self.em_gain_limit: int = EM_GAIN_LIMIT
+        self.allow_raw_em_gain: bool = False
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:
-        """ Open the camera.
+        """ Open the camera and select the default readout mode.
         :param unit: board type (+ board index), see sdk.CommType; auto-detect by default
         :param channel: channel on the board; auto-detect by default
         """
@@ -70,6 +78,8 @@ class NuvuCamera(HardwareSensorBase):
         self.serial_number = self.get_serial_number()
         self.model = self.get_model()
         self.report_info(f"Connected to {self.model} {self.serial_number}")
+        # The SDK opens with no readout mode, and some camera queries then crash it
+        self.set_readout_mode(DEFAULT_READOUT_MODE)
 
     def disconnect(self) -> None:
         """ Abort any acquisition and close the camera.
@@ -80,7 +90,8 @@ class NuvuCamera(HardwareSensorBase):
         if not self.is_connected():
             self.report_warning("Already disconnected from device")
             return
-        if self.is_acquiring():
+        # Abort when the state is unknown (None) too
+        if self.is_acquiring() is not False:
             self.abort()
         self._call("ncCamClose", self._cam)
         self._cam = ctypes.c_void_p()
@@ -88,7 +99,7 @@ class NuvuCamera(HardwareSensorBase):
         self.initialized = False
         self.report_info("Disconnected from camera")
 
-    def initialize(self, readout_mode: int = 1) -> bool:  # pylint: disable=W0221
+    def initialize(self, readout_mode: int = DEFAULT_READOUT_MODE) -> bool:  # pylint: disable=W0221
         """ Load a readout mode and set up the read timeout.
         :param readout_mode: readout mode number (1 is the preferred mode, see get_readout_modes())
         :return: True if successful
@@ -301,8 +312,13 @@ class NuvuCamera(HardwareSensorBase):
         return self._query("ncCamGetReadoutTime", out=(ctypes.c_double,))
 
     def get_framerate(self) -> Union[float, None]:
-        """ Expected frame rate in Hz for the current settings. """
+        """ Measured frame rate in Hz; 0 when not acquiring. """
         return self._query("ncCamGetFramerate", out=(ctypes.c_double,))
+
+    def get_framerate_nominal(self, camera_request: bool = False) -> float | None:
+        """ Frame rate in Hz the current settings give in internal trigger mode. """
+        return self._query("ncCamGetFramerateNominal", int(camera_request),
+                           out=(ctypes.c_double,))
 
     def set_exposure_time(self, exposure_ms: float) -> bool:
         """ Set the exposure time in ms. """
@@ -337,14 +353,19 @@ class NuvuCamera(HardwareSensorBase):
         """ Image read timeout in ms. """
         return self._query("ncCamGetTimeout")
 
-    def _update_timeout(self) -> None:
+    def use_auto_timeout(self) -> bool:
+        """ Turn the automatic read timeout back on and apply it now. """
+        self.auto_timeout = True
+        return self._update_timeout()
+
+    def _update_timeout(self) -> bool:
         """ Set the read timeout to exposure + waiting + readout time + margin. """
         if not self.auto_timeout:
-            return
+            return False
         times = (self.get_exposure_time(), self.get_waiting_time(), self.get_readout_time())
         if None in times:
-            return
-        self._send_command("ncCamSetTimeout", int(sum(times)) + TIMEOUT_MARGIN_MS)
+            return False
+        return self._send_command("ncCamSetTimeout", int(sum(times)) + TIMEOUT_MARGIN_MS)
 
     def set_trigger_mode(self, mode: Union[TriggerMode, str], images_per_trigger: int = 1) -> bool:
         """ Set the trigger mode.
@@ -393,9 +414,18 @@ class NuvuCamera(HardwareSensorBase):
 
     def set_em_gain(self, gain: int, calibrated: bool = True) -> bool:
         """ Set the EM gain.
+
+        Refused above em_gain_limit, and for raw gain unless allow_raw_em_gain is True.
+
         :param calibrated: if True, gain is the actual multiplication factor; if False,
             it is the raw (uncalibrated) EM gain register value
         """
+        if not calibrated and not self.allow_raw_em_gain:
+            self.report_error("Raw EM gain is disabled; set allow_raw_em_gain to use it")
+            return False
+        if calibrated and gain > self.em_gain_limit:
+            self.report_error(f"EM gain {gain} is above the limit {self.em_gain_limit}")
+            return False
         return self._send_command(_em_gain_command("Set", calibrated), int(gain))
 
     def get_em_gain(self, calibrated: bool = True, camera_request: bool = False
@@ -458,10 +488,16 @@ class NuvuCamera(HardwareSensorBase):
                            out=(ctypes.c_double, ctypes.c_double))
 
     def get_safe_shutdown_temperature(self) -> Union[float, None]:
-        """ Detector temperature in C above which the camera can be powered off. """
+        """ Detector temperature in C above which the camera can be powered off.
+
+        None if the query fails or the camera reports no safe shutdown temperature.
+        """
         value = self._query("ncCamGetSafeShutdownTemperature",
                             out=(ctypes.c_double, ctypes.c_int))
-        return None if value is None else value[0]
+        if value is None:
+            return None
+        temperature, dont_care = value
+        return None if dont_care else temperature
 
     def prepare_shutdown(self, blocking: bool = True) -> bool:
         """ Warm the detector to a safe temperature, close the shutter, reset the
@@ -482,9 +518,10 @@ class NuvuCamera(HardwareSensorBase):
         """ Abort the acquisition in progress. """
         return self._send_command("ncCamAbort")
 
-    def is_acquiring(self) -> bool:
-        """ True if an acquisition is in progress. """
-        return bool(self._query("ncCamIsAcquiring"))
+    def is_acquiring(self) -> bool | None:
+        """ True if an acquisition is in progress, None if the SDK query failed. """
+        value = self._query("ncCamIsAcquiring")
+        return None if value is None else bool(value)
 
     def read_image(self, chronological: bool = False) -> Union[np.ndarray, None]:
         """ Wait for the next image (up to the timeout) and return a copy as a uint16 array.
@@ -521,7 +558,11 @@ class NuvuCamera(HardwareSensorBase):
         return images
 
     def get_nbr_dropped_images(self) -> Union[int, None]:
-        """ Number of images dropped since the acquisition started. """
+        """ Number of images dropped since the acquisition started.
+
+        Always 0 on SDK 4.12.0 (Nuvu known issue); compare get_framerate() with
+        get_framerate_nominal() instead.
+        """
         return self._query("ncCamGetNbrDroppedImages")
 
     def flush(self) -> bool:

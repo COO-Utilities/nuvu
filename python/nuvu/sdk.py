@@ -1,13 +1,14 @@
 """
 sdk.py
 
-ctypes bindings for the Nuvu Cameras SDK (libnuvu), written against SDK 4.2.1.
+ctypes bindings for the Nuvu Cameras SDK (libnuvu), written against SDK 4.12.0.
 
 Only the functions used by the driver are prototyped here; see nc_api.h in the
 SDK for the full API.  Any libnuvu function can still be reached through
 NuvuCamera._send_command(), but un-prototyped functions get ctypes' default
 argument conversion, so pass explicit ctypes values to them.
 """
+import contextlib
 import ctypes
 import ctypes.util
 import os
@@ -50,7 +51,9 @@ class DetectorType(IntEnum):
     CCD207_10 = 4
     CCD207_40 = 5
     CCD220 = 6
-    UNKNOWN_CCD = 7
+    S10200_02_01 = 7
+    S10202_16_01 = 8
+    UNKNOWN_CCD = 9
 
 
 class Features(IntEnum):
@@ -162,6 +165,7 @@ PROTOTYPES = {
     "ncCamGetReadoutMode": [c_void_p, c_int, _INT_P, c_char_p, _INT_P, _INT_P],
     "ncCamGetNbrReadoutModes": [c_void_p, _INT_P],
     "ncCamGetFramerate": [c_void_p, _DBL_P],
+    "ncCamGetFramerateNominal": [c_void_p, c_int, _DBL_P],
     "ncCamGetReadoutTime": [c_void_p, _DBL_P],
     "ncCamSetExposureTime": [c_void_p, c_double],
     "ncCamGetExposureTime": [c_void_p, c_int, _DBL_P],
@@ -209,6 +213,11 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
         install location (/opt/NuvuCameras/lib) and then the system library path.
     :raises OSError: if the library cannot be found or loaded.
     """
+    # libnuvu's static libstdc++ can't format or parse numbers if a system libstdc++ was
+    # loaded first, so every camera reply fails its checksum (NC_ERROR_COM_CSUM_SENT)
+    if _is_mapped("libstdc++.so") and not _is_mapped("libnuvu.so"):
+        raise OSError("libnuvu must be loaded before libstdc++, which numpy loads: import "
+                      "nuvu before numpy, or set LD_PRELOAD to the libnuvu.so path")
     if path:
         candidates = [path]
     else:
@@ -217,7 +226,8 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
     errors = []
     for candidate in filter(None, candidates):
         try:
-            lib = ctypes.CDLL(candidate)
+            # The SDK plugins (nc_grab_edt.so) need libnuvu's own symbols
+            lib = ctypes.CDLL(candidate, mode=ctypes.RTLD_GLOBAL)
             break
         except OSError as e:
             errors.append(f"{candidate}: {e}")
@@ -230,3 +240,17 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
             func.argtypes = argtypes
             func.restype = c_int
     return lib
+
+
+def preload_library() -> None:
+    """Load libnuvu if it is installed; NuvuCamera reports a missing one on connect."""
+    with contextlib.suppress(OSError):
+        load_library()
+
+
+def _is_mapped(name: str) -> bool:
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            return any(name in line for line in maps)
+    except OSError:
+        return False
