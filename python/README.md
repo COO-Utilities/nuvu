@@ -4,7 +4,7 @@ Low-level Python driver for Nuvu Cameras EMCCD cameras (HNu series), built on
 the Nuvu SDK (`libnuvu`) through ctypes.
 
 ## Features
-- Detect and open cameras (auto-detect or explicit unit/channel)
+- Detect and open cameras (auto-detect, explicit unit/channel, or from a config file)
 - Readout modes, exposure/waiting time, trigger and shutter modes, binning
 - EM gain (calibrated or raw), with a gain limit and a cold-detector guard; analog gain and offset
 - Detector, controller, power supply, FPGA and heatsink temperatures; target temperature
@@ -37,31 +37,23 @@ pip install .
 ```python
 from nuvu import NuvuCamera
 
-camera = NuvuCamera()
-# or from a config file (expected serial, unit, channel, EM gain safety): ../configs/example.toml
-# camera = NuvuCamera.from_config("../configs/example.toml")
+camera = NuvuCamera.from_config("../configs/example.toml")   # or NuvuCamera() for defaults
 print(camera.list_cameras())
 
-camera.connect()                    # configured unit/channel, else auto-detect; selects readout mode 1;
-                                    # the SDK also sets the camera's default target (-60 C)
+camera.connect()                    # configured unit/channel, else auto-detect;
+                                    # selects readout mode 1, and the SDK sets the
+                                    # camera's default target temperature (-60 C)
 camera.initialize(readout_mode=2)   # optional: another mode, see camera.get_readout_modes()
 
 camera.set_target_temperature(-60)
 print(camera.get_temperature("ccd"))
 
 camera.set_exposure_time(100.0)     # ms; read timeout follows automatically
-camera.set_em_gain(100)             # calibrated gain; needs an EM readout mode and a cold detector
-                                    # at most camera.em_gain_limit (1000)
+camera.set_em_gain(100)             # calibrated gain; needs an EM readout mode, and is
+                                    # refused until the CCD is cold (see EM gain safety)
 camera.set_shutter_mode("open")
 
 images = camera.acquire(10)         # list of 128x128 uint16 arrays
-
-# EM gain safety: above its minimum, EM gain is refused while the CCD is warmer than
-# em_gain_max_ccd_temp (-30 C) or its temperature can't be read. Set it per instance:
-#   NuvuCamera(em_gain_limit=1000, allow_raw_em_gain=False,
-#              em_gain_requires_cold=True, em_gain_max_ccd_temp=-30.0)
-camera.em_gain_requires_cold = False  # turn the cold guard off (logged as a warning)
-camera.em_gain_requires_cold = True
 
 # continuous acquisition
 camera.start()                      # 0 images = continuous
@@ -82,9 +74,53 @@ Any SDK function not wrapped here can be called on the open camera with
 `camera._send_command("ncCamSomething", *args)`; it returns `True` on success,
 and `camera._read_reply()` gives the SDK name of the last return code.
 
+## Configuration
+
+`NuvuCamera.from_config(path)` reads a TOML file; [../configs/example.toml](../configs/example.toml)
+documents every key. All keys are optional and a missing key keeps the default below. An
+unknown section or key, a value of the wrong type, or invalid TOML raises `ValueError`, so a
+typo cannot silently drop a setting.
+
+| Key | Constructor argument | Default | Meaning |
+|---|---|---|---|
+| `camera.serial_number` | `expected_serial` | none | `connect()` closes any other camera and stays disconnected |
+| `camera.unit`, `camera.channel` | `unit`, `channel` | auto-detect | Board and channel `connect()` opens when called without arguments |
+| `camera.nbr_buffers` | `nbr_buffers` | 4 | SDK loop buffers for acquisition |
+| `em_gain.limit` | `em_gain_limit` | 1000 | Highest calibrated EM gain accepted |
+| `em_gain.allow_raw` | `allow_raw_em_gain` | false | Accept raw (uncalibrated) EM gain |
+| `em_gain.requires_cold` | `em_gain_requires_cold` | true | Turn the cold guard on |
+| `em_gain.max_ccd_temp` | `em_gain_max_ccd_temp` | -30.0 | Warmest CCD temperature (C) that counts as cold |
+
+The same settings can be passed to the constructor as keyword arguments, for example
+`NuvuCamera(expected_serial="SN06283454", em_gain_max_ccd_temp=-60.0)`.
+
+## EM gain safety
+
+`set_em_gain()` refuses, without calling the SDK:
+
+- calibrated gain above `em_gain_limit` (Nuvu: stay below 1000 unless photon counting);
+- raw gain, unless `allow_raw_em_gain` is True;
+- while the cold guard is on, any gain above its minimum when the CCD is warmer than
+  `em_gain_max_ccd_temp`. A CCD temperature that cannot be read counts as warm. The default,
+  -30 C, is the warmest temperature at which the SDK accepts calibrated EM gain on this camera.
+
+Setting the minimum gain (as the camera reports it: 1 calibrated) is allowed even when warm, so
+a safe state can bring the gain down. If the gain range cannot be read, the minimum is treated
+like any other gain. The owner of an instance can switch the cold guard; each change is logged, and
+switching it off is a warning:
+
+```python
+camera.em_gain_requires_cold = False   # take the safety off
+camera.em_gain_requires_cold = True    # put it back
+```
+
+Every new instance starts from its constructor arguments or config, with the guard on by
+default.
+
 ## Testing
 
-Tests in `tests/` use a fake SDK and need no camera:
+Tests in `tests/` use a fake SDK and need no camera. They read `../configs/example.toml`, so
+run them from a checkout of the repository:
 
 ```bash
 cd python
