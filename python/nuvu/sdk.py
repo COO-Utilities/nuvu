@@ -218,6 +218,7 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
     if _is_mapped("libstdc++.so") and not _is_mapped("libnuvu.so"):
         raise OSError("libnuvu must be loaded before libstdc++, which numpy loads: import "
                       "nuvu before numpy, or set LD_PRELOAD to the libnuvu.so path")
+    candidates: list[str | None]
     if path:
         candidates = [path]
     else:

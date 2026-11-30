@@ -81,4 +81,7 @@ Tests in `tests/` use a fake SDK and need no camera:
 cd python
 pip install ".[dev]"
 python -m pytest
+python -m pylint nuvu tests
+python -m ruff check nuvu tests
+python -m mypy                      # strict, configured in pyproject.toml
 ```
