@@ -38,7 +38,7 @@ pip install .
 from nuvu import NuvuCamera
 
 camera = NuvuCamera()
-# or from a config file (unit, channel and EM gain safety): see ../configs/example.toml
+# or from a config file (expected serial, unit, channel, EM gain safety): ../configs/example.toml
 # camera = NuvuCamera.from_config("../configs/example.toml")
 print(camera.list_cameras())
 

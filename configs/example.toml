@@ -9,6 +9,8 @@
 # Every key is optional; a missing key keeps the driver's default. Unknown keys are refused.
 
 [camera]
+# connect() refuses any other camera (closes it and stays disconnected); omit to accept any
+serial_number = "SN06283454"
 # EDT unit and channel; omit both to auto-detect
 unit = 0
 channel = 0

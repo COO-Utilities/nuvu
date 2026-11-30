@@ -481,6 +481,7 @@ def test_config_example():
     """Test the example config loads with the values it documents."""
     cam = NuvuCamera.from_config(EXAMPLE_CONFIG, log=False)
     assert (cam.unit, cam.channel, cam.nbr_buffers) == (0, 0, 4)
+    assert cam.expected_serial == "SN06283454"
     assert (cam.em_gain_limit, cam.allow_raw_em_gain) == (1000, False)
     assert (cam.em_gain_requires_cold, cam.em_gain_max_ccd_temp) == (True, -30.0)
 
@@ -501,6 +502,7 @@ def test_config_missing_keys_keep_defaults(tmp_path: Path):
     ("[em_gain]\nrequires_cold = 1\n", "em_gain.requires_cold must be bool"),
     ("[em_gain]\nlimit = true\n", "em_gain.limit must be int"),
     ("[camera]\nunit = \"0\"\n", "camera.unit must be int"),
+    ("[camera]\nserial_number = 6283454\n", "camera.serial_number must be str"),
     ("[em_gain\n", "Expected"),
 ])
 def test_config_refused(tmp_path: Path, text: str, message: str):
@@ -521,3 +523,24 @@ def test_connect_uses_configured_unit_and_channel(fake):
     fake.calls.clear()
     cam.connect(unit=0, channel=1)
     assert fake.calls[0][1][:2] == (0, 1)
+
+
+def test_connect_expected_serial(fake):
+    """Test connect() accepts the camera whose serial is expected."""
+    cam = NuvuCamera(log=False, expected_serial="SN06283454")
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert cam.connected
+    assert "ncCamSetReadoutMode" in fake.names()
+
+
+@pytest.mark.parametrize("fail_serial_read", [False, True])
+def test_connect_refuses_unexpected_serial(fake, fail_serial_read: bool):
+    """Test a different or unreadable serial closes the camera before any other query."""
+    if fail_serial_read:
+        fake.fail["ncCamGetSerialNumber"] = NC_ERROR_GRAB_TIMEOUT
+    cam = NuvuCamera(log=False, expected_serial="SN00000000")
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert not cam.connected
+    assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamClose"]

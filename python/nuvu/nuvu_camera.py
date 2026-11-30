@@ -54,6 +54,7 @@ DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
 # Config file section -> key -> (constructor argument, accepted value types)
 CONFIG_KEYS: Final[Mapping[str, Mapping[str, tuple[str, tuple[type, ...]]]]] = {
     "camera": {
+        "serial_number": ("expected_serial", (str,)),
         "unit": ("unit", (int,)),
         "channel": ("channel", (int,)),
         "nbr_buffers": ("nbr_buffers", (int,)),
@@ -74,6 +75,7 @@ class NuvuCamera(HardwareSensorBase):
     def __init__(self, log: bool = True,  # pylint: disable=too-many-arguments
                  logfile: str = DEFAULT_LOGFILE,
                  lib_path: str | None = None, nbr_buffers: int = 4, *,
+                 expected_serial: str | None = None,
                  unit: int = NC_AUTO_UNIT, channel: int = NC_AUTO_CHANNEL,
                  em_gain_limit: int = EM_GAIN_LIMIT, allow_raw_em_gain: bool = False,
                  em_gain_requires_cold: bool = True,
@@ -83,6 +85,7 @@ class NuvuCamera(HardwareSensorBase):
         :param logfile: name of log file (defaults to nuvu_camera.log)
         :param lib_path: path to libnuvu.so (defaults to $NUVU_LIB or /opt/NuvuCameras/lib)
         :param nbr_buffers: number of SDK loop buffers for acquisition (4 recommended)
+        :param expected_serial: serial number connect() requires; any camera if None
         :param unit: board type (+ board index) connect() uses by default; auto-detect
         :param channel: board channel connect() uses by default; auto-detect
         :param em_gain_limit: highest calibrated EM gain set_em_gain() accepts
@@ -98,6 +101,7 @@ class NuvuCamera(HardwareSensorBase):
         self._cam = ctypes.c_void_p()
         self._last_rc = NC_SUCCESS
 
+        self.expected_serial = expected_serial
         self.unit = unit
         self.channel = channel
         self.serial_number: str | None = None
@@ -162,10 +166,23 @@ class NuvuCamera(HardwareSensorBase):
         self.channel = channel
         self._set_connected(True)
         self.serial_number = self.get_serial_number()
+        if self.expected_serial is not None and self.serial_number != self.expected_serial:
+            self._close_unexpected_camera()
+            return
         self.model = self.get_model()
         self.report_info(f"Connected to {self.model} {self.serial_number}")
         # The SDK opens with no readout mode, and some camera queries then crash it
         self.set_readout_mode(DEFAULT_READOUT_MODE)
+
+    def _close_unexpected_camera(self) -> None:
+        """ Close a camera whose serial number is not expected_serial. """
+        self.report_error(f"Camera {self.serial_number} is not the expected "
+                          f"{self.expected_serial}; closing it")
+        # ncCamClose directly: disconnect() queries the camera, and queries before a
+        # readout mode is selected can crash the SDK
+        self._call("ncCamClose", self._cam)
+        self._cam = ctypes.c_void_p()
+        self._set_connected(False)
 
     def disconnect(self) -> None:
         """ Abort any acquisition and close the camera.
