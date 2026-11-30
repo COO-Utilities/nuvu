@@ -43,6 +43,10 @@ DEFAULT_READOUT_MODE: Final = 1
 # Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
 EM_GAIN_LIMIT: Final = 1000
 
+# Warmest CCD temperature at which the SDK accepts calibrated EM gain on this unit
+# (-80 to -30 C, measured 2026-11-03)
+EM_GAIN_MAX_CCD_TEMP: Final = -30.0
+
 _Value = TypeVar("_Value")
 _Enum = TypeVar("_Enum", bound=IntEnum)
 
@@ -74,6 +78,9 @@ class NuvuCamera(HardwareSensorBase):
         self.auto_timeout = True
         self.em_gain_limit: int = EM_GAIN_LIMIT
         self.allow_raw_em_gain: bool = False
+        # Refuse EM gain above its minimum while the CCD is warmer than em_gain_max_ccd_temp
+        self.em_gain_requires_cold: bool = True
+        self.em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:
@@ -449,7 +456,9 @@ class NuvuCamera(HardwareSensorBase):
     def set_em_gain(self, gain: int, calibrated: bool = True) -> bool:
         """ Set the EM gain.
 
-        Refused above em_gain_limit, and for raw gain unless allow_raw_em_gain is True.
+        Refused above em_gain_limit, for raw gain unless allow_raw_em_gain is True, and
+        above the minimum gain while the CCD is warmer than em_gain_max_ccd_temp unless
+        em_gain_requires_cold is False. Setting the minimum is always allowed.
 
         :param calibrated: if True, gain is the actual multiplication factor; if False,
             it is the raw (uncalibrated) EM gain register value
@@ -460,7 +469,25 @@ class NuvuCamera(HardwareSensorBase):
         if calibrated and gain > self.em_gain_limit:
             self.report_error(f"EM gain {gain} is above the limit {self.em_gain_limit}")
             return False
+        if self.em_gain_requires_cold and not self._cold_enough_for_em_gain(gain, calibrated):
+            return False
         return self._send_command(_em_gain_command("Set", calibrated), int(gain))
+
+    def _cold_enough_for_em_gain(self, gain: int, calibrated: bool) -> bool:
+        """ True if gain is the minimum or the CCD is at most em_gain_max_ccd_temp.
+
+        An unreadable gain range or CCD temperature counts as not cold enough.
+        """
+        gain_range = self.get_em_gain_range(calibrated)
+        if gain_range is not None and gain <= gain_range[0]:
+            return True
+        ccd_temp = self.get_temperature(Temperature.CCD)
+        if ccd_temp is not None and ccd_temp <= self.em_gain_max_ccd_temp:
+            return True
+        self.report_error(f"EM gain {gain} refused: CCD temperature {ccd_temp} C is above "
+                          f"{self.em_gain_max_ccd_temp} C (set em_gain_requires_cold to "
+                          "False to allow it)")
+        return False
 
     def get_em_gain(self, calibrated: bool = True, camera_request: bool = False
                     ) -> int | None:

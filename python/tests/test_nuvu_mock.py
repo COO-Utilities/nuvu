@@ -26,7 +26,7 @@ class FakeLib:
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
                       "acquiring": 0, "calibrated_em": True, "frame": 0,
-                      "safe_temp": -60.0, "dont_care": 0}
+                      "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -99,7 +99,7 @@ class FakeLib:
         return NC_SUCCESS
 
     def _ncCamGetComponentTemp(self, cam, component, ref):
-        _set(ref, [-60.0, 30.0, 35.0, 40.0, 20.0][component])
+        _set(ref, [self.state["ccd_temp"], 30.0, 35.0, 40.0, 20.0][component])
         return NC_SUCCESS
 
     def _ncCamParamAvailable(self, cam, feature, setting):
@@ -114,7 +114,17 @@ class FakeLib:
         _set(ref, 100)
         return NC_SUCCESS
 
+    def _ncCamGetCalibratedEmGainRange(self, cam, low, high):
+        _set(low, 1)
+        _set(high, 5000)
+        return NC_SUCCESS
+
     def _ncCamSetRawEmGain(self, cam, gain):
+        return NC_SUCCESS
+
+    def _ncCamGetRawEmGainRange(self, cam, low, high):
+        _set(low, 0)
+        _set(high, 4095)
         return NC_SUCCESS
 
     def _ncCamSetTriggerMode(self, cam, mode, nbr):
@@ -292,6 +302,51 @@ def test_raw_em_gain_refused_by_default(camera, fake):
     """Test raw EM gain is refused unless explicitly allowed."""
     assert not camera.set_em_gain(5, calibrated=False)
     assert "ncCamSetRawEmGain" not in fake.names()
+
+
+def test_em_gain_refused_warm(camera, fake):
+    """Test EM gain above the minimum is refused while the CCD is warm."""
+    fake.state["ccd_temp"] = 10.0
+    assert camera.em_gain_requires_cold
+    assert not camera.set_em_gain(2)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+    assert camera.set_em_gain(1)
+
+
+def test_raw_em_gain_refused_warm(camera, fake):
+    """Test the cold guard applies to raw EM gain, using the raw minimum."""
+    fake.state["ccd_temp"] = 10.0
+    camera.allow_raw_em_gain = True
+    assert not camera.set_em_gain(1, calibrated=False)
+    assert "ncCamSetRawEmGain" not in fake.names()
+    assert camera.set_em_gain(0, calibrated=False)
+
+
+def test_em_gain_cold_threshold(camera, fake):
+    """Test the cold guard follows em_gain_max_ccd_temp, inclusive."""
+    fake.state["ccd_temp"] = -30.0
+    assert camera.set_em_gain(10)
+    camera.em_gain_max_ccd_temp = -60.0
+    assert not camera.set_em_gain(10)
+    fake.state["ccd_temp"] = -60.0
+    assert camera.set_em_gain(10)
+
+
+def test_em_gain_refused_when_temperature_unknown(camera, fake):
+    """Test an unreadable CCD temperature counts as warm."""
+    fake.fail["ncCamGetComponentTemp"] = NC_ERROR_GRAB_TIMEOUT
+    assert not camera.set_em_gain(2)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+
+
+def test_em_gain_cold_guard_can_be_disabled(camera, fake):
+    """Test em_gain_requires_cold turns the guard off and on again."""
+    fake.state["ccd_temp"] = 10.0
+    camera.em_gain_requires_cold = False
+    assert camera.set_em_gain(2)
+    assert "ncCamGetComponentTemp" not in fake.names()
+    camera.em_gain_requires_cold = True
+    assert not camera.set_em_gain(2)
 
 
 def test_em_gain_telemetry_when_unavailable(camera, fake):

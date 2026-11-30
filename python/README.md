@@ -6,7 +6,7 @@ the Nuvu SDK (`libnuvu`) through ctypes.
 ## Features
 - Detect and open cameras (auto-detect or explicit unit/channel)
 - Readout modes, exposure/waiting time, trigger and shutter modes, binning
-- EM gain (calibrated or raw), analog gain and offset
+- EM gain (calibrated or raw), with a gain limit and a cold-detector guard; analog gain and offset
 - Detector, controller, power supply, FPGA and heatsink temperatures; target temperature
 - Single, multi-frame and continuous acquisition into numpy arrays
 - Safe shutdown (controlled warm-up of the detector)
@@ -53,6 +53,11 @@ camera.set_em_gain(100)             # calibrated gain; needs an EM readout mode 
 camera.set_shutter_mode("open")
 
 images = camera.acquire(10)         # list of 128x128 uint16 arrays
+
+# EM gain safety: above its minimum, EM gain is refused while the CCD is warmer than
+# camera.em_gain_max_ccd_temp (-30 C) or its temperature can't be read
+camera.em_gain_requires_cold = False  # turn the cold guard off (on by default)
+camera.em_gain_requires_cold = True
 
 # continuous acquisition
 camera.start()                      # 0 images = continuous
