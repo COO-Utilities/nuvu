@@ -354,6 +354,21 @@ def test_em_gain_settings_from_constructor(fake):
     assert cam.set_em_gain(5, calibrated=False)
 
 
+def test_em_gain_cold_guard_switch_is_logged(camera, capsys):
+    """Test turning the cold guard off warns, on again informs, and no change is silent."""
+    capsys.readouterr()
+    camera.em_gain_requires_cold = False
+    assert "WARNING" in capsys.readouterr().out
+    camera.em_gain_requires_cold = False
+    assert capsys.readouterr().out == ""
+    camera.em_gain_requires_cold = True
+    assert "cold guard on" in capsys.readouterr().out
+    NuvuCamera(log=False, em_gain_requires_cold=False)
+    assert "WARNING" in capsys.readouterr().out
+    NuvuCamera(log=False)
+    assert capsys.readouterr().out == ""
+
+
 def test_em_gain_cold_guard_can_be_disabled(camera, fake):
     """Test em_gain_requires_cold turns the guard off and on again."""
     fake.state["ccd_temp"] = 10.0

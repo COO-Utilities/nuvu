@@ -58,7 +58,7 @@ images = camera.acquire(10)         # list of 128x128 uint16 arrays
 # em_gain_max_ccd_temp (-30 C) or its temperature can't be read. Set it per instance:
 #   NuvuCamera(em_gain_limit=1000, allow_raw_em_gain=False,
 #              em_gain_requires_cold=True, em_gain_max_ccd_temp=-30.0)
-camera.em_gain_requires_cold = False  # turn the cold guard off (on by default)
+camera.em_gain_requires_cold = False  # turn the cold guard off (logged as a warning)
 camera.em_gain_requires_cold = True
 
 # continuous acquisition

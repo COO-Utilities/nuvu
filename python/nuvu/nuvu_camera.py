@@ -87,8 +87,25 @@ class NuvuCamera(HardwareSensorBase):
         self.auto_timeout = True
         self.em_gain_limit = em_gain_limit
         self.allow_raw_em_gain = allow_raw_em_gain
+        self._em_gain_requires_cold = True
         self.em_gain_requires_cold = em_gain_requires_cold
         self.em_gain_max_ccd_temp = em_gain_max_ccd_temp
+
+    @property
+    def em_gain_requires_cold(self) -> bool:
+        """ True while set_em_gain() refuses EM gain above its minimum on a warm CCD. """
+        return self._em_gain_requires_cold
+
+    @em_gain_requires_cold.setter
+    def em_gain_requires_cold(self, enabled: bool) -> None:
+        # Log every change so the log shows when the safety was off
+        if enabled == self._em_gain_requires_cold:
+            return
+        self._em_gain_requires_cold = enabled
+        if enabled:
+            self.report_info("EM gain cold guard on")
+        else:
+            self.report_warning("EM gain cold guard OFF: EM gain can be raised on a warm CCD")
 
     def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
                 channel: int = NC_AUTO_CHANNEL) -> None:
