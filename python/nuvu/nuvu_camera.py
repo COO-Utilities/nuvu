@@ -9,9 +9,11 @@ Units follow the SDK: times are in milliseconds and temperatures in Celsius.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable
+import tomllib
+from collections.abc import Callable, Mapping
 from enum import IntEnum
-from typing import TYPE_CHECKING, Final, TypeVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 from hardware_device_base import HardwareSensorBase
@@ -47,8 +49,22 @@ EM_GAIN_LIMIT: Final = 1000
 # (-80 to -30 C, measured 2026-11-03)
 EM_GAIN_MAX_CCD_TEMP: Final = -30.0
 
-_Value = TypeVar("_Value")
-_Enum = TypeVar("_Enum", bound=IntEnum)
+DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
+
+# Config file section -> key -> (constructor argument, accepted value types)
+CONFIG_KEYS: Final[Mapping[str, Mapping[str, tuple[str, tuple[type, ...]]]]] = {
+    "camera": {
+        "unit": ("unit", (int,)),
+        "channel": ("channel", (int,)),
+        "nbr_buffers": ("nbr_buffers", (int,)),
+    },
+    "em_gain": {
+        "limit": ("em_gain_limit", (int,)),
+        "allow_raw": ("allow_raw_em_gain", (bool,)),
+        "requires_cold": ("em_gain_requires_cold", (bool,)),
+        "max_ccd_temp": ("em_gain_max_ccd_temp", (int, float)),
+    },
+}
 
 
 class NuvuCamera(HardwareSensorBase):
@@ -56,8 +72,9 @@ class NuvuCamera(HardwareSensorBase):
     # pylint: disable=too-many-instance-attributes, too-many-public-methods
 
     def __init__(self, log: bool = True,  # pylint: disable=too-many-arguments
-                 logfile: str = __name__.rsplit(".", 1)[-1],
+                 logfile: str = DEFAULT_LOGFILE,
                  lib_path: str | None = None, nbr_buffers: int = 4, *,
+                 unit: int = NC_AUTO_UNIT, channel: int = NC_AUTO_CHANNEL,
                  em_gain_limit: int = EM_GAIN_LIMIT, allow_raw_em_gain: bool = False,
                  em_gain_requires_cold: bool = True,
                  em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP):
@@ -66,6 +83,8 @@ class NuvuCamera(HardwareSensorBase):
         :param logfile: name of log file (defaults to nuvu_camera.log)
         :param lib_path: path to libnuvu.so (defaults to $NUVU_LIB or /opt/NuvuCameras/lib)
         :param nbr_buffers: number of SDK loop buffers for acquisition (4 recommended)
+        :param unit: board type (+ board index) connect() uses by default; auto-detect
+        :param channel: board channel connect() uses by default; auto-detect
         :param em_gain_limit: highest calibrated EM gain set_em_gain() accepts
         :param allow_raw_em_gain: accept raw (uncalibrated) EM gain in set_em_gain()
         :param em_gain_requires_cold: refuse EM gain above its minimum while the CCD is
@@ -79,8 +98,8 @@ class NuvuCamera(HardwareSensorBase):
         self._cam = ctypes.c_void_p()
         self._last_rc = NC_SUCCESS
 
-        self.unit: int = NC_AUTO_UNIT
-        self.channel: int = NC_AUTO_CHANNEL
+        self.unit = unit
+        self.channel = channel
         self.serial_number: str | None = None
         self.model: str | None = None
         # recompute the read timeout when exposure, waiting time or readout mode change
@@ -107,12 +126,27 @@ class NuvuCamera(HardwareSensorBase):
         else:
             self.report_warning("EM gain cold guard OFF: EM gain can be raised on a warm CCD")
 
-    def connect(self, unit: int = NC_AUTO_UNIT,  # pylint: disable=W0221
-                channel: int = NC_AUTO_CHANNEL) -> None:
-        """ Open the camera and select the default readout mode.
-        :param unit: board type (+ board index), see sdk.CommType; auto-detect by default
-        :param channel: channel on the board; auto-detect by default
+    @classmethod
+    def from_config(cls, path: str | Path, log: bool = True, logfile: str = DEFAULT_LOGFILE,
+                    lib_path: str | None = None) -> NuvuCamera:
+        """ Create a driver from a TOML config file (see configs/example.toml).
+
+        Missing keys keep the constructor defaults.
+        :raises OSError: if the file cannot be read
+        :raises ValueError: if it is not valid TOML, or has an unknown key or a wrong type
         """
+        with open(path, "rb") as file:
+            document = tomllib.load(file)
+        return cls(log, logfile, lib_path, **_config_arguments(document, str(path)))
+
+    def connect(self, unit: int | None = None,  # pylint: disable=W0221
+                channel: int | None = None) -> None:
+        """ Open the camera and select the default readout mode.
+        :param unit: board type (+ board index), see sdk.CommType; defaults to self.unit
+        :param channel: channel on the board; defaults to self.channel
+        """
+        unit = self.unit if unit is None else unit
+        channel = self.channel if channel is None else channel
         if self.is_connected():
             self.report_warning("Already connected")
             return
@@ -248,8 +282,8 @@ class NuvuCamera(HardwareSensorBase):
             self.report_debug(f"{name} -> {error_name(rc)}")
         return rc
 
-    def _query(self, command: str, *args: object,
-               out: type[_SimpleCData[_Value]]) -> _Value | None:
+    def _query[Value](self, command: str, *args: object,
+                      out: type[_SimpleCData[Value]]) -> Value | None:
         """ Call an SDK getter whose last argument is an output pointer.
         :param out: ctypes type of the output argument, e.g. ctypes.c_int
         :return: the output value, or None on error
@@ -259,8 +293,8 @@ class NuvuCamera(HardwareSensorBase):
             return None
         return value.value
 
-    def _query_pair(self, command: str, *args: object,
-                    out: type[_SimpleCData[_Value]]) -> tuple[_Value, _Value] | None:
+    def _query_pair[Value](self, command: str, *args: object,
+                           out: type[_SimpleCData[Value]]) -> tuple[Value, Value] | None:
         """ Call an SDK getter whose last two arguments are output pointers of one type. """
         first, second = out(), out()
         if not self._send_command(command, *args, ctypes.byref(first), ctypes.byref(second)):
@@ -656,13 +690,34 @@ class NuvuCamera(HardwareSensorBase):
         return self._send_command("ncCamFlushReadQueues")
 
 
+def _config_arguments(document: Mapping[str, object], source: str) -> dict[str, Any]:
+    """ Constructor arguments from a parsed config, refusing unknown keys and wrong types. """
+    arguments: dict[str, Any] = {}
+    for section, table in document.items():
+        keys = CONFIG_KEYS.get(section)
+        if keys is None or not isinstance(table, dict):
+            raise ValueError(f"{source}: unknown section [{section}]; "
+                             f"expected {', '.join(CONFIG_KEYS)}")
+        for key, value in table.items():
+            if key not in keys:
+                raise ValueError(f"{source}: unknown key {section}.{key}; "
+                                 f"expected {', '.join(keys)}")
+            argument, types = keys[key]
+            # bool is an int in Python, so only bool keys may take true or false
+            if isinstance(value, bool) != (bool in types) or not isinstance(value, types):
+                names = " or ".join(t.__name__ for t in types)
+                raise ValueError(f"{source}: {section}.{key} must be {names}, got {value!r}")
+            arguments[argument] = value
+    return arguments
+
+
 def _em_gain_command(action: str, calibrated: bool, suffix: str = "") -> str:
     """ SDK EM gain function name, e.g. ncCamSetCalibratedEmGain. """
     kind = "Calibrated" if calibrated else "Raw"
     return f"ncCam{action}{kind}EmGain{suffix}"
 
 
-def _to_enum(enum_cls: type[_Enum], value: _Enum | int | str) -> _Enum:
+def _to_enum[EnumT: IntEnum](enum_cls: type[EnumT], value: EnumT | int | str) -> EnumT:
     """ Accept an enum member, its value or its (case-insensitive) name. """
     if isinstance(value, str):
         try:

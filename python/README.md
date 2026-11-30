@@ -20,7 +20,7 @@ Times are in milliseconds and temperatures in Celsius, as in the SDK.
   then the system library path. The user must be in the `nuvu-cameras` group
   created by the installer.
 - Import `nuvu` before numpy: libnuvu fails if numpy's libstdc++ is loaded first.
-- Python >= 3.10
+- Python >= 3.12
 - Base class from https://github.com/COO-Utilities/hardware_device_base (installed automatically)
 
 The package imports without the SDK, so the unit tests run on any platform.
@@ -38,9 +38,11 @@ pip install .
 from nuvu import NuvuCamera
 
 camera = NuvuCamera()
+# or from a config file (unit, channel and EM gain safety): see ../configs/example.toml
+# camera = NuvuCamera.from_config("../configs/example.toml")
 print(camera.list_cameras())
 
-camera.connect()                    # auto-detects the camera and selects readout mode 1;
+camera.connect()                    # configured unit/channel, else auto-detect; selects readout mode 1;
                                     # the SDK also sets the camera's default target (-60 C)
 camera.initialize(readout_mode=2)   # optional: another mode, see camera.get_readout_modes()
 

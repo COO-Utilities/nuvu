@@ -8,6 +8,7 @@ CCD60 128x128 detector, Camera Link through an EDT frame grabber).
 | Directory | Contents |
 |-----------|----------|
 | [python/](python/) | Low-level Python device driver (`nuvu` package) built on [hardware_device_base](https://github.com/COO-Utilities/hardware_device_base) |
+| [configs/](configs/) | Example camera config (unit, channel, EM gain safety), read with `NuvuCamera.from_config()` |
 | [shm/](shm/) | Shared memory driver (planned) |
 
 Both drivers sit on top of the Nuvu SDK 4.12.0 (`libnuvu`), installed from
