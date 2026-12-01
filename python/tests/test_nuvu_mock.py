@@ -1,5 +1,6 @@
 """Test NuvuCamera against a fake libnuvu."""
 import ctypes
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ from nuvu.errors import NC_SUCCESS
 
 NC_ERROR_CAM_NO_FEATURE = 107
 NC_ERROR_GRAB_TIMEOUT = 214
+EXAMPLE_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "example.toml"
 
 
 def _set(ref, value):
@@ -26,7 +28,7 @@ class FakeLib:
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
                       "acquiring": 0, "calibrated_em": True, "frame": 0,
-                      "safe_temp": -60.0, "dont_care": 0}
+                      "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -99,7 +101,7 @@ class FakeLib:
         return NC_SUCCESS
 
     def _ncCamGetComponentTemp(self, cam, component, ref):
-        _set(ref, [-60.0, 30.0, 35.0, 40.0, 20.0][component])
+        _set(ref, [self.state["ccd_temp"], 30.0, 35.0, 40.0, 20.0][component])
         return NC_SUCCESS
 
     def _ncCamParamAvailable(self, cam, feature, setting):
@@ -114,7 +116,17 @@ class FakeLib:
         _set(ref, 100)
         return NC_SUCCESS
 
+    def _ncCamGetCalibratedEmGainRange(self, cam, low, high):
+        _set(low, 1)
+        _set(high, 5000)
+        return NC_SUCCESS
+
     def _ncCamSetRawEmGain(self, cam, gain):
+        return NC_SUCCESS
+
+    def _ncCamGetRawEmGainRange(self, cam, low, high):
+        _set(low, 0)
+        _set(high, 4095)
         return NC_SUCCESS
 
     def _ncCamSetTriggerMode(self, cam, mode, nbr):
@@ -294,6 +306,81 @@ def test_raw_em_gain_refused_by_default(camera, fake):
     assert "ncCamSetRawEmGain" not in fake.names()
 
 
+def test_em_gain_refused_warm(camera, fake):
+    """Test EM gain above the minimum is refused while the CCD is warm."""
+    fake.state["ccd_temp"] = 10.0
+    assert camera.em_gain_requires_cold
+    assert not camera.set_em_gain(2)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+    assert camera.set_em_gain(1)
+
+
+def test_raw_em_gain_refused_warm(camera, fake):
+    """Test the cold guard applies to raw EM gain, using the raw minimum."""
+    fake.state["ccd_temp"] = 10.0
+    camera.allow_raw_em_gain = True
+    assert not camera.set_em_gain(1, calibrated=False)
+    assert "ncCamSetRawEmGain" not in fake.names()
+    assert camera.set_em_gain(0, calibrated=False)
+
+
+def test_em_gain_cold_threshold(camera, fake):
+    """Test the cold guard follows em_gain_max_ccd_temp, inclusive."""
+    fake.state["ccd_temp"] = -30.0
+    assert camera.set_em_gain(10)
+    camera.em_gain_max_ccd_temp = -60.0
+    assert not camera.set_em_gain(10)
+    fake.state["ccd_temp"] = -60.0
+    assert camera.set_em_gain(10)
+
+
+def test_em_gain_refused_when_temperature_unknown(camera, fake):
+    """Test an unreadable CCD temperature counts as warm."""
+    fake.fail["ncCamGetComponentTemp"] = NC_ERROR_GRAB_TIMEOUT
+    assert not camera.set_em_gain(2)
+    assert "ncCamSetCalibratedEmGain" not in fake.names()
+
+
+def test_em_gain_settings_from_constructor(fake):
+    """Test the EM gain settings come from constructor arguments, with safe defaults."""
+    default = NuvuCamera(log=False)
+    assert (default.em_gain_limit, default.allow_raw_em_gain) == (1000, False)
+    assert (default.em_gain_requires_cold, default.em_gain_max_ccd_temp) == (True, -30.0)
+    cam = NuvuCamera(log=False, em_gain_limit=100, allow_raw_em_gain=True,
+                     em_gain_requires_cold=False, em_gain_max_ccd_temp=-60.0)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    fake.state["ccd_temp"] = 10.0
+    assert not cam.set_em_gain(101)
+    assert cam.set_em_gain(100)
+    assert cam.set_em_gain(5, calibrated=False)
+
+
+def test_em_gain_cold_guard_switch_is_logged(camera, capsys):
+    """Test turning the cold guard off warns, on again informs, and no change is silent."""
+    capsys.readouterr()
+    camera.em_gain_requires_cold = False
+    assert "WARNING" in capsys.readouterr().out
+    camera.em_gain_requires_cold = False
+    assert capsys.readouterr().out == ""
+    camera.em_gain_requires_cold = True
+    assert "cold guard on" in capsys.readouterr().out
+    NuvuCamera(log=False, em_gain_requires_cold=False)
+    assert "WARNING" in capsys.readouterr().out
+    NuvuCamera(log=False)
+    assert capsys.readouterr().out == ""
+
+
+def test_em_gain_cold_guard_can_be_disabled(camera, fake):
+    """Test em_gain_requires_cold turns the guard off and on again."""
+    fake.state["ccd_temp"] = 10.0
+    camera.em_gain_requires_cold = False
+    assert camera.set_em_gain(2)
+    assert "ncCamGetComponentTemp" not in fake.names()
+    camera.em_gain_requires_cold = True
+    assert not camera.set_em_gain(2)
+
+
 def test_em_gain_telemetry_when_unavailable(camera, fake):
     """Test em_gain telemetry is None, not an error, when unavailable."""
     fake.state["calibrated_em"] = False
@@ -388,3 +475,72 @@ def test_framerate_nominal(camera, fake):
     assert camera.get_framerate_nominal(camera_request=True) == 250.0
     name, args = fake.calls[-1]
     assert (name, args[1]) == ("ncCamGetFramerateNominal", 1)
+
+
+def test_config_example():
+    """Test the example config loads with the values it documents."""
+    cam = NuvuCamera.from_config(EXAMPLE_CONFIG, log=False)
+    assert (cam.unit, cam.channel, cam.nbr_buffers) == (0, 0, 4)
+    assert cam.expected_serial == "SN06283454"
+    assert (cam.em_gain_limit, cam.allow_raw_em_gain) == (1000, False)
+    assert (cam.em_gain_requires_cold, cam.em_gain_max_ccd_temp) == (True, -30.0)
+
+
+def test_config_missing_keys_keep_defaults(tmp_path: Path):
+    """Test keys left out of a config keep the constructor defaults."""
+    path = tmp_path / "camera.toml"
+    path.write_text("[em_gain]\nmax_ccd_temp = -60\n", encoding="utf-8")
+    cam = NuvuCamera.from_config(path, log=False)
+    assert cam.em_gain_max_ccd_temp == -60
+    assert cam.em_gain_requires_cold
+    assert (cam.unit, cam.channel) == (NuvuCamera(log=False).unit, NuvuCamera(log=False).channel)
+
+
+@pytest.mark.parametrize("text, message", [
+    ("[em_gain]\nmax_ccd_tmp = -60\n", "unknown key em_gain.max_ccd_tmp"),
+    ("[gain]\nlimit = 10\n", "unknown section"),
+    ("[em_gain]\nrequires_cold = 1\n", "em_gain.requires_cold must be bool"),
+    ("[em_gain]\nlimit = true\n", "em_gain.limit must be int"),
+    ("[camera]\nunit = \"0\"\n", "camera.unit must be int"),
+    ("[camera]\nserial_number = 6283454\n", "camera.serial_number must be str"),
+    ("[em_gain\n", "Expected"),
+])
+def test_config_refused(tmp_path: Path, text: str, message: str):
+    """Test a config with an unknown key, a wrong type or bad TOML is refused."""
+    path = tmp_path / "camera.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        NuvuCamera.from_config(path, log=False)
+
+
+def test_connect_uses_configured_unit_and_channel(fake):
+    """Test connect() opens the configured unit and channel unless given others."""
+    cam = NuvuCamera(log=False, unit=0, channel=2)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert fake.calls[0] == ("ncCamOpen", (0, 2, 4, fake.calls[0][1][3]))
+    cam.disconnect()
+    fake.calls.clear()
+    cam.connect(unit=0, channel=1)
+    assert fake.calls[0][1][:2] == (0, 1)
+
+
+def test_connect_expected_serial(fake):
+    """Test connect() accepts the camera whose serial is expected."""
+    cam = NuvuCamera(log=False, expected_serial="SN06283454")
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert cam.connected
+    assert "ncCamSetReadoutMode" in fake.names()
+
+
+@pytest.mark.parametrize("fail_serial_read", [False, True])
+def test_connect_refuses_unexpected_serial(fake, fail_serial_read: bool):
+    """Test a different or unreadable serial closes the camera before any other query."""
+    if fail_serial_read:
+        fake.fail["ncCamGetSerialNumber"] = NC_ERROR_GRAB_TIMEOUT
+    cam = NuvuCamera(log=False, expected_serial="SN00000000")
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert not cam.connected
+    assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamClose"]

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,8 +10,8 @@ authors = [
     { name="Prakriti Gupta", email="pgupta@caltech.edu" }
 ]
 readme = "README.md"
-license = { text = "MIT" }
-requires-python = ">=3.10"
+license = "MIT"
+requires-python = ">=3.12"
 dependencies = [
     "numpy",
     "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.1"
@@ -20,7 +20,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "pylint"
+    "pylint",
+    "ruff",
+    "mypy",
 ]
 
 [project.urls]
@@ -31,3 +33,23 @@ packages = ["nuvu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.mypy]
+strict = true
+files = ["nuvu"]
+
+# hardware_device_base ships no type information
+[[tool.mypy.overrides]]
+module = "hardware_device_base"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "nuvu.nuvu_camera"
+disallow_subclassing_any = false

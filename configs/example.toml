@@ -1,0 +1,26 @@
+# Example configuration for a Nuvu camera
+#
+# Copy this file next to your scripts or daemon config and edit it.
+#
+# Usage:
+#   from nuvu import NuvuCamera
+#   camera = NuvuCamera.from_config("configs/example.toml")
+#
+# Every key is optional; a missing key keeps the driver's default. Unknown keys are refused.
+
+[camera]
+# connect() refuses any other camera (closes it and stays disconnected); omit to accept any
+serial_number = "SN06283454"
+# EDT unit and channel; omit both to auto-detect
+unit = 0
+channel = 0
+nbr_buffers = 4
+
+[em_gain]
+# Highest calibrated EM gain (Nuvu: stay below 1000 unless photon counting)
+limit = 1000
+allow_raw = false
+# Refuse EM gain above its minimum while the CCD is warmer than max_ccd_temp (C).
+# The owner of a camera instance can still switch it with camera.em_gain_requires_cold.
+requires_cold = true
+max_ccd_temp = -30.0
