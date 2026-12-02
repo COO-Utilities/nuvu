@@ -58,6 +58,7 @@ images = camera.acquire(10)         # list of 128x128 uint16 arrays
 # continuous acquisition
 camera.start()                      # 0 images = continuous
 frame = camera.read_image(chronological=True)
+frame = camera.read_frame()          # Frame(image, skipped): images overwritten before this read
 camera.abort()
 
 # telemetry through the base class interface

@@ -27,7 +27,7 @@ class FakeLib:
         self.calls = []
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
-                      "acquiring": 0, "calibrated_em": True, "frame": 0,
+                      "acquiring": 0, "calibrated_em": True, "frame": 0, "skipped": 0,
                       "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0}
         self.fail = {}
 
@@ -167,6 +167,10 @@ class FakeLib:
         ctypes.pointer(image_ref._obj)[0] = ctypes.cast(  # pylint: disable=protected-access
             self._buf, ctypes.POINTER(ctypes.c_uint16))
         return NC_SUCCESS
+
+    def _ncCamReadChronological(self, cam, image_ref, skipped_ref):
+        _set(skipped_ref, self.state["skipped"])
+        return self._ncCamRead(cam, image_ref)
 
     def _ncControllerListOpen(self, ref):
         _set(ref, 0x99)
@@ -589,3 +593,26 @@ def test_connect_stops_acquisition_left_running(fake):
         cam.connect()
     assert cam.connected
     assert not fake.state["acquiring"]
+
+
+def test_read_frame_reports_skipped_images(camera, fake):
+    """Test read_frame returns the image and the SDK's skipped count from a chronological read."""
+    fake.state["skipped"] = 3
+    frame = camera.read_frame()
+    assert frame is not None
+    assert frame.image.shape == (128, 128)
+    assert frame.skipped == 3
+    assert fake.names()[-1] == "ncCamReadChronological"
+
+
+def test_read_image_chronological_returns_image(camera, fake):
+    """Test read_image(chronological=True) still returns just the image array."""
+    image = camera.read_image(chronological=True)
+    assert isinstance(image, np.ndarray)
+    assert fake.names()[-1] == "ncCamReadChronological"
+
+
+def test_read_frame_failure(camera, fake):
+    """Test a failed read returns None."""
+    fake.fail["ncCamReadChronological"] = NC_ERROR_GRAB_TIMEOUT
+    assert camera.read_frame() is None
