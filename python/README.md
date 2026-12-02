@@ -58,6 +58,7 @@ images = camera.acquire(10)         # list of 128x128 uint16 arrays
 # continuous acquisition
 camera.start()                      # 0 images = continuous
 frame = camera.read_image(chronological=True)
+frame = camera.read_frame()          # Frame(image, skipped): images overwritten before this read
 camera.abort()
 
 # telemetry through the base class interface
@@ -92,7 +93,9 @@ typo cannot silently drop a setting.
 | `em_gain.max_ccd_temp` | `em_gain_max_ccd_temp` | -30.0 | Warmest CCD temperature (C) that counts as cold |
 
 The same settings can be passed to the constructor as keyword arguments, for example
-`NuvuCamera(expected_serial="SN06283454", em_gain_max_ccd_temp=-60.0)`.
+`NuvuCamera(expected_serial="SN06283454", em_gain_max_ccd_temp=-60.0)`. Settings that are
+already parsed, such as a section of a daemon's YAML config with the same `camera` and
+`em_gain` keys, go through `NuvuCamera.from_settings(mapping)` with the same checks.
 
 ## EM gain safety
 

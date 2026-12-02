@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import tomllib
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -66,6 +67,14 @@ CONFIG_KEYS: Final[Mapping[str, Mapping[str, tuple[str, tuple[type, ...]]]]] = {
         "max_ccd_temp": ("em_gain_max_ccd_temp", (int, float)),
     },
 }
+
+
+@dataclass(frozen=True)
+class Frame:
+    """ One image read from the camera and the images skipped before it. """
+
+    image: np.ndarray
+    skipped: int
 
 
 class NuvuCamera(HardwareSensorBase):
@@ -141,11 +150,27 @@ class NuvuCamera(HardwareSensorBase):
         """
         with open(path, "rb") as file:
             document = tomllib.load(file)
-        return cls(log, logfile, lib_path, **_config_arguments(document, str(path)))
+        return cls.from_settings(document, log, logfile, lib_path, source=str(path))
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, object],  # pylint: disable=too-many-arguments
+                      log: bool = True, logfile: str = DEFAULT_LOGFILE,
+                      lib_path: str | None = None, *, source: str = "settings") -> NuvuCamera:
+        """ Create a driver from settings shaped like the config file's sections.
+
+        For settings that are already parsed, such as a section of a daemon's YAML config.
+        Missing keys keep the constructor defaults.
+        :param source: where the settings came from, named in error messages
+        :raises ValueError: on an unknown section or key, or a wrong type
+        """
+        return cls(log, logfile, lib_path, **_config_arguments(settings, source))
 
     def connect(self, unit: int | None = None,  # pylint: disable=W0221
                 channel: int | None = None) -> None:
         """ Open the camera and select the default readout mode.
+
+        If the serial number is not expected_serial or no readout mode can be selected, the
+        camera is closed again and the driver stays disconnected.
         :param unit: board type (+ board index), see sdk.CommType; defaults to self.unit
         :param channel: channel on the board; defaults to self.channel
         """
@@ -167,17 +192,28 @@ class NuvuCamera(HardwareSensorBase):
         self._set_connected(True)
         self.serial_number = self.get_serial_number()
         if self.expected_serial is not None and self.serial_number != self.expected_serial:
-            self._close_unexpected_camera()
+            self._close_failed_connect(f"camera {self.serial_number} is not the expected "
+                                       f"{self.expected_serial}")
             return
         self.model = self.get_model()
-        self.report_info(f"Connected to {self.model} {self.serial_number}")
         # The SDK opens with no readout mode, and some camera queries then crash it
-        self.set_readout_mode(DEFAULT_READOUT_MODE)
+        if not self._select_default_readout_mode():
+            self._close_failed_connect(f"could not select readout mode {DEFAULT_READOUT_MODE}")
+            return
+        self.report_info(f"Connected to {self.model} {self.serial_number}")
 
-    def _close_unexpected_camera(self) -> None:
-        """ Close a camera whose serial number is not expected_serial. """
-        self.report_error(f"Camera {self.serial_number} is not the expected "
-                          f"{self.expected_serial}; closing it")
+    def _select_default_readout_mode(self) -> bool:
+        """ Select DEFAULT_READOUT_MODE, stopping a running acquisition once if it refuses. """
+        if self.set_readout_mode(DEFAULT_READOUT_MODE):
+            return True
+        # The SDK refuses a mode change during an acquisition, and a camera left acquiring
+        # must still be reachable so a recovery session can make it safe
+        self.report_warning("Readout mode refused; aborting any acquisition and retrying once")
+        return self.abort() and self.set_readout_mode(DEFAULT_READOUT_MODE)
+
+    def _close_failed_connect(self, reason: str) -> None:
+        """ Close a camera opened by connect() that must not stay open. """
+        self.report_error(f"Connect failed: {reason}; closing the camera")
         # ncCamClose directly: disconnect() queries the camera, and queries before a
         # readout mode is selected can crash the SDK
         self._call("ncCamClose", self._cam)
@@ -665,18 +701,30 @@ class NuvuCamera(HardwareSensorBase):
         :param chronological: return the oldest unread image instead of the newest,
             so no frames are skipped if the reader falls behind
         """
+        if chronological:
+            frame = self.read_frame()
+            return None if frame is None else frame.image
+        return self._read("ncCamRead")
+
+    def read_frame(self) -> Frame | None:
+        """ Wait for the oldest unread image (up to the timeout) and return it with the
+        number of images the SDK overwrote since the previous read.
+
+        A non-zero skipped count means the reader fell behind the camera. It is the only
+        frame-loss signal: the SDK's dropped-image count stays 0 on SDK 4.12.0.
+        """
+        skipped = ctypes.c_int()
+        image = self._read("ncCamReadChronological", ctypes.byref(skipped))
+        return None if image is None else Frame(image, skipped.value)
+
+    def _read(self, command: str, *outputs: object) -> np.ndarray | None:
+        """ Run an SDK image read and return a copy of the image as a uint16 array. """
         size = self.get_size()
         if size is None:
             return None
         width, height = size
         image = ctypes.POINTER(ctypes.c_uint16)()
-        if chronological:
-            skipped = ctypes.c_int()
-            ok = self._send_command("ncCamReadChronological", ctypes.byref(image),
-                                    ctypes.byref(skipped), lock=False)
-        else:
-            ok = self._send_command("ncCamRead", ctypes.byref(image), lock=False)
-        if not ok:
+        if not self._send_command(command, ctypes.byref(image), *outputs, lock=False):
             return None
         # copy out of the SDK loop buffer, which is reused for later frames
         return np.ctypeslib.as_array(image, shape=(height, width)).copy()

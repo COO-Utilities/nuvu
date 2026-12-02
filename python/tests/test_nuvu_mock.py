@@ -27,7 +27,7 @@ class FakeLib:
         self.calls = []
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
-                      "acquiring": 0, "calibrated_em": True, "frame": 0,
+                      "acquiring": 0, "calibrated_em": True, "frame": 0, "skipped": 0,
                       "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0}
         self.fail = {}
 
@@ -167,6 +167,10 @@ class FakeLib:
         ctypes.pointer(image_ref._obj)[0] = ctypes.cast(  # pylint: disable=protected-access
             self._buf, ctypes.POINTER(ctypes.c_uint16))
         return NC_SUCCESS
+
+    def _ncCamReadChronological(self, cam, image_ref, skipped_ref):
+        _set(skipped_ref, self.state["skipped"])
+        return self._ncCamRead(cam, image_ref)
 
     def _ncControllerListOpen(self, ref):
         _set(ref, 0x99)
@@ -513,6 +517,22 @@ def test_config_refused(tmp_path: Path, text: str, message: str):
         NuvuCamera.from_config(path, log=False)
 
 
+def test_settings_mapping():
+    """Test from_settings takes parsed sections, as from a daemon's YAML config."""
+    cam = NuvuCamera.from_settings({"camera": {"serial_number": "SN06283454", "channel": 0},
+                                    "em_gain": {"max_ccd_temp": -60.0}}, log=False)
+    assert (cam.expected_serial, cam.channel, cam.em_gain_max_ccd_temp) == ("SN06283454", 0,
+                                                                            -60.0)
+    assert cam.em_gain_requires_cold
+
+
+def test_settings_mapping_refused_names_source():
+    """Test a bad settings mapping is refused, naming where it came from."""
+    with pytest.raises(ValueError, match="sgwfs_nuvu.yaml hardware: unknown key"):
+        NuvuCamera.from_settings({"em_gain": {"maximum": 10}}, log=False,
+                                 source="sgwfs_nuvu.yaml hardware")
+
+
 def test_connect_uses_configured_unit_and_channel(fake):
     """Test connect() opens the configured unit and channel unless given others."""
     cam = NuvuCamera(log=False, unit=0, channel=2)
@@ -544,3 +564,55 @@ def test_connect_refuses_unexpected_serial(fake, fail_serial_read: bool):
     cam.connect()
     assert not cam.connected
     assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamClose"]
+
+
+def test_connect_closes_when_readout_mode_fails(fake):
+    """Test a readout mode refused even after an abort closes the camera."""
+    fake.fail["ncCamSetReadoutMode"] = NC_ERROR_GRAB_TIMEOUT
+    cam = NuvuCamera(log=False)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert not cam.connected
+    assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamGetModel",
+                            "ncCamSetReadoutMode", "ncCamAbort", "ncCamSetReadoutMode",
+                            "ncCamClose"]
+
+
+def test_connect_stops_acquisition_left_running(fake):
+    """Test connect() aborts an acquisition that refuses the mode change, then connects."""
+    original = FakeLib._ncCamSetReadoutMode  # pylint: disable=protected-access
+
+    def refuse_while_acquiring(self, cam, mode):
+        return NC_ERROR_GRAB_TIMEOUT if self.state["acquiring"] else original(self, cam, mode)
+
+    fake.state["acquiring"] = 1
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FakeLib, "_ncCamSetReadoutMode", refuse_while_acquiring)
+        cam = NuvuCamera(log=False)
+        cam._lib = fake  # pylint: disable=protected-access
+        cam.connect()
+    assert cam.connected
+    assert not fake.state["acquiring"]
+
+
+def test_read_frame_reports_skipped_images(camera, fake):
+    """Test read_frame returns the image and the SDK's skipped count from a chronological read."""
+    fake.state["skipped"] = 3
+    frame = camera.read_frame()
+    assert frame is not None
+    assert frame.image.shape == (128, 128)
+    assert frame.skipped == 3
+    assert fake.names()[-1] == "ncCamReadChronological"
+
+
+def test_read_image_chronological_returns_image(camera, fake):
+    """Test read_image(chronological=True) still returns just the image array."""
+    image = camera.read_image(chronological=True)
+    assert isinstance(image, np.ndarray)
+    assert fake.names()[-1] == "ncCamReadChronological"
+
+
+def test_read_frame_failure(camera, fake):
+    """Test a failed read returns None."""
+    fake.fail["ncCamReadChronological"] = NC_ERROR_GRAB_TIMEOUT
+    assert camera.read_frame() is None
