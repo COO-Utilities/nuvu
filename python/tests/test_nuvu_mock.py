@@ -544,3 +544,32 @@ def test_connect_refuses_unexpected_serial(fake, fail_serial_read: bool):
     cam.connect()
     assert not cam.connected
     assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamClose"]
+
+
+def test_connect_closes_when_readout_mode_fails(fake):
+    """Test a readout mode refused even after an abort closes the camera."""
+    fake.fail["ncCamSetReadoutMode"] = NC_ERROR_GRAB_TIMEOUT
+    cam = NuvuCamera(log=False)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    assert not cam.connected
+    assert fake.names() == ["ncCamOpen", "ncCamGetSerialNumber", "ncCamGetModel",
+                            "ncCamSetReadoutMode", "ncCamAbort", "ncCamSetReadoutMode",
+                            "ncCamClose"]
+
+
+def test_connect_stops_acquisition_left_running(fake):
+    """Test connect() aborts an acquisition that refuses the mode change, then connects."""
+    original = FakeLib._ncCamSetReadoutMode  # pylint: disable=protected-access
+
+    def refuse_while_acquiring(self, cam, mode):
+        return NC_ERROR_GRAB_TIMEOUT if self.state["acquiring"] else original(self, cam, mode)
+
+    fake.state["acquiring"] = 1
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FakeLib, "_ncCamSetReadoutMode", refuse_while_acquiring)
+        cam = NuvuCamera(log=False)
+        cam._lib = fake  # pylint: disable=protected-access
+        cam.connect()
+    assert cam.connected
+    assert not fake.state["acquiring"]

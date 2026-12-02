@@ -146,6 +146,9 @@ class NuvuCamera(HardwareSensorBase):
     def connect(self, unit: int | None = None,  # pylint: disable=W0221
                 channel: int | None = None) -> None:
         """ Open the camera and select the default readout mode.
+
+        If the serial number is not expected_serial or no readout mode can be selected, the
+        camera is closed again and the driver stays disconnected.
         :param unit: board type (+ board index), see sdk.CommType; defaults to self.unit
         :param channel: channel on the board; defaults to self.channel
         """
@@ -167,17 +170,28 @@ class NuvuCamera(HardwareSensorBase):
         self._set_connected(True)
         self.serial_number = self.get_serial_number()
         if self.expected_serial is not None and self.serial_number != self.expected_serial:
-            self._close_unexpected_camera()
+            self._close_failed_connect(f"camera {self.serial_number} is not the expected "
+                                       f"{self.expected_serial}")
             return
         self.model = self.get_model()
-        self.report_info(f"Connected to {self.model} {self.serial_number}")
         # The SDK opens with no readout mode, and some camera queries then crash it
-        self.set_readout_mode(DEFAULT_READOUT_MODE)
+        if not self._select_default_readout_mode():
+            self._close_failed_connect(f"could not select readout mode {DEFAULT_READOUT_MODE}")
+            return
+        self.report_info(f"Connected to {self.model} {self.serial_number}")
 
-    def _close_unexpected_camera(self) -> None:
-        """ Close a camera whose serial number is not expected_serial. """
-        self.report_error(f"Camera {self.serial_number} is not the expected "
-                          f"{self.expected_serial}; closing it")
+    def _select_default_readout_mode(self) -> bool:
+        """ Select DEFAULT_READOUT_MODE, stopping a running acquisition once if it refuses. """
+        if self.set_readout_mode(DEFAULT_READOUT_MODE):
+            return True
+        # The SDK refuses a mode change during an acquisition, and a camera left acquiring
+        # must still be reachable so a recovery session can make it safe
+        self.report_warning("Readout mode refused; aborting any acquisition and retrying once")
+        return self.abort() and self.set_readout_mode(DEFAULT_READOUT_MODE)
+
+    def _close_failed_connect(self, reason: str) -> None:
+        """ Close a camera opened by connect() that must not stay open. """
+        self.report_error(f"Connect failed: {reason}; closing the camera")
         # ncCamClose directly: disconnect() queries the camera, and queries before a
         # readout mode is selected can crash the SDK
         self._call("ncCamClose", self._cam)
