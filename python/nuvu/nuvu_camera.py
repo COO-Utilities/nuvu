@@ -141,7 +141,20 @@ class NuvuCamera(HardwareSensorBase):
         """
         with open(path, "rb") as file:
             document = tomllib.load(file)
-        return cls(log, logfile, lib_path, **_config_arguments(document, str(path)))
+        return cls.from_settings(document, log, logfile, lib_path, source=str(path))
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, object],  # pylint: disable=too-many-arguments
+                      log: bool = True, logfile: str = DEFAULT_LOGFILE,
+                      lib_path: str | None = None, *, source: str = "settings") -> NuvuCamera:
+        """ Create a driver from settings shaped like the config file's sections.
+
+        For settings that are already parsed, such as a section of a daemon's YAML config.
+        Missing keys keep the constructor defaults.
+        :param source: where the settings came from, named in error messages
+        :raises ValueError: on an unknown section or key, or a wrong type
+        """
+        return cls(log, logfile, lib_path, **_config_arguments(settings, source))
 
     def connect(self, unit: int | None = None,  # pylint: disable=W0221
                 channel: int | None = None) -> None:

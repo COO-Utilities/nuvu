@@ -513,6 +513,22 @@ def test_config_refused(tmp_path: Path, text: str, message: str):
         NuvuCamera.from_config(path, log=False)
 
 
+def test_settings_mapping():
+    """Test from_settings takes parsed sections, as from a daemon's YAML config."""
+    cam = NuvuCamera.from_settings({"camera": {"serial_number": "SN06283454", "channel": 0},
+                                    "em_gain": {"max_ccd_temp": -60.0}}, log=False)
+    assert (cam.expected_serial, cam.channel, cam.em_gain_max_ccd_temp) == ("SN06283454", 0,
+                                                                            -60.0)
+    assert cam.em_gain_requires_cold
+
+
+def test_settings_mapping_refused_names_source():
+    """Test a bad settings mapping is refused, naming where it came from."""
+    with pytest.raises(ValueError, match="sgwfs_nuvu.yaml hardware: unknown key"):
+        NuvuCamera.from_settings({"em_gain": {"maximum": 10}}, log=False,
+                                 source="sgwfs_nuvu.yaml hardware")
+
+
 def test_connect_uses_configured_unit_and_channel(fake):
     """Test connect() opens the configured unit and channel unless given others."""
     cam = NuvuCamera(log=False, unit=0, channel=2)
