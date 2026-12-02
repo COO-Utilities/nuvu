@@ -44,6 +44,9 @@ max-line-length = 100
 [tool.mypy]
 strict = true
 files = ["nuvu"]
+# Name modules from this folder, not from a parent package when checked inside sight
+explicit_package_bases = true
+mypy_path = "."
 
 # hardware_device_base ships no type information
 [[tool.mypy.overrides]]
