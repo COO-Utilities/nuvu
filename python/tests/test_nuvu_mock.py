@@ -28,7 +28,8 @@ class FakeLib:
         self.width, self.height = width, height
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
                       "acquiring": 0, "calibrated_em": True, "frame": 0, "skipped": 0,
-                      "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0}
+                      "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0,
+                      "special_mode": 0, "restrictions": None}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -152,6 +153,30 @@ class FakeLib:
 
     def _ncCamGetFramerateNominal(self, cam, request, ref):
         _set(ref, 250.0)
+        return NC_SUCCESS
+
+    def _ncCamSetSpecialMode(self, cam, mode, arguments):
+        self.state["special_mode"] = mode
+        args = arguments and arguments._obj  # pylint: disable=protected-access
+        self.state["restrictions"] = args and (args.mode, args.size_restriction_pixel,
+                                               args.size_restriction_width,
+                                               args.size_restriction_height)
+        return NC_SUCCESS
+
+    def _ncCamGetSpecialMode(self, cam, mode, arguments):
+        _set(mode, self.state["special_mode"])
+        return NC_SUCCESS
+
+    def _ncCamGetFrameGrabberBufferSize(self, cam, width, height):
+        _set(width, 2 * self.width)
+        _set(height, self.height + 2)
+        return NC_SUCCESS
+
+    def _ncCamGetFrameGrabberDataRegion(self, cam, offset_x, offset_y, width, height):
+        _set(offset_x, 0)
+        _set(offset_y, 2)
+        _set(width, self.width)
+        _set(height, self.height)
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
@@ -429,6 +454,33 @@ def test_disconnect_aborts_and_closes(camera, fake):
     camera.disconnect()
     assert not camera.connected
     assert fake.names()[-2:] == ["ncCamAbort", "ncCamClose"]
+
+
+def test_serial_only_mode(camera, fake):
+    """Serial-only mode passes the EDT restrictions; normal mode takes no arguments."""
+    assert camera.is_serial_only() is False
+    assert camera.set_serial_only()
+    assert fake.state["restrictions"] == (1, 8, 2, 1)
+    assert camera.is_serial_only() is True
+    assert camera.set_serial_only(False)
+    assert fake.state["restrictions"] is None
+    assert camera.is_serial_only() is False
+
+
+def test_serial_only_mode_refused(camera, fake):
+    """A refusal is reported, and a failed query is unknown rather than False."""
+    fake.fail["ncCamSetSpecialMode"] = 1
+    fake.fail["ncCamGetSpecialMode"] = 1
+    assert not camera.set_serial_only()
+    assert camera.is_serial_only() is None
+
+
+def test_frame_grabber_geometry(camera, fake):
+    """Buffer size comes in bytes and lines, the data region in pixels and lines."""
+    assert camera.get_frame_grabber_buffer_size() == (256, 130)
+    assert camera.get_frame_grabber_data_region() == (0, 2, 128, 128)
+    fake.fail["ncCamGetFrameGrabberDataRegion"] = 1
+    assert camera.get_frame_grabber_data_region() is None
 
 
 def test_list_cameras(fake):

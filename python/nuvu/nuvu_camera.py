@@ -26,7 +26,9 @@ from .sdk import (
     Ampli,
     DetectorType,
     Features,
+    SerialOnlyArgs,
     ShutterMode,
+    SpecialMode,
     Temperature,
     TriggerMode,
     VersionType,
@@ -49,6 +51,10 @@ EM_GAIN_LIMIT: Final = 1000
 # Warmest CCD temperature at which the SDK accepts calibrated EM gain on this unit
 # (-80 to -30 C, measured 2026-11-03)
 EM_GAIN_MAX_CCD_TEMP: Final = -30.0
+
+# Grabber buffer restrictions (pixel, width, height) for serial-only mode on an EDT board; the
+# SDK applies these whatever is passed (SDK known issue 3.7)
+EDT_SIZE_RESTRICTIONS: Final = (8, 2, 1)
 
 DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
 
@@ -555,6 +561,39 @@ class NuvuCamera(HardwareSensorBase):
     def get_size(self) -> tuple[int, int] | None:
         """ Image (width, height) for the current settings, without overscan. """
         return self._query_pair("ncCamGetSize", out=ctypes.c_int)
+
+    def set_serial_only(self, enabled: bool = True) -> bool:
+        """ Leave the images to another program on the same grabber channel, or take them back.
+
+        In serial-only mode the SDK still sends every setting, start and abort to the camera
+        but no longer receives images, so the read functions fail.
+        """
+        if not enabled:
+            return self._send_command("ncCamSetSpecialMode", int(SpecialMode.NORMAL), None)
+        arguments = SerialOnlyArgs(int(SpecialMode.SERIAL_ONLY), *EDT_SIZE_RESTRICTIONS)
+        return self._send_command("ncCamSetSpecialMode", int(SpecialMode.SERIAL_ONLY),
+                                  ctypes.byref(arguments))
+
+    def is_serial_only(self) -> bool | None:
+        """ True in serial-only mode, None if the SDK query failed. """
+        mode, arguments = ctypes.c_int(), SerialOnlyArgs()
+        if not self._send_command("ncCamGetSpecialMode", ctypes.byref(mode),
+                                  ctypes.byref(arguments)):
+            return None
+        return mode.value == SpecialMode.SERIAL_ONLY
+
+    def get_frame_grabber_buffer_size(self) -> tuple[int, int] | None:
+        """ Grabber buffer (width in bytes, height in lines) the current settings need. """
+        return self._query_pair("ncCamGetFrameGrabberBufferSize", out=ctypes.c_int)
+
+    def get_frame_grabber_data_region(self) -> tuple[int, int, int, int] | None:
+        """ Image data inside the grabber buffer as (x offset, y offset, width, height). """
+        values = [ctypes.c_int() for _ in range(4)]
+        if not self._send_command("ncCamGetFrameGrabberDataRegion",
+                                  *(ctypes.byref(value) for value in values)):
+            return None
+        offset_x, offset_y, width, height = (value.value for value in values)
+        return offset_x, offset_y, width, height
 
     def is_em_gain_available(self, calibrated: bool = True) -> bool:
         """ True if the EM gain can be set in the current readout mode.
