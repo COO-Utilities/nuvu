@@ -10,8 +10,9 @@ the Nuvu SDK (`libnuvu`) through ctypes.
 - Detector, controller, power supply, FPGA and heatsink temperatures; target temperature
 - Single, multi-frame and continuous acquisition into numpy arrays
 - Serial-only mode for an external frame grabber program: the SDK keeps control of the camera
-  while the other program takes the images (`set_serial_only()`, `get_frame_grabber_buffer_size()`,
-  `get_frame_grabber_data_region()`)
+  while the other program takes the images (`set_serial_only()`), and what that program's
+  grabber must be set to (`get_frame_grabber_buffer_size()`, `get_frame_grabber_data_region()`,
+  `get_readout_pixel_depth()`, `get_readout_tap_count()`, `get_camera_link_mode()`)
 - Safe shutdown (controlled warm-up of the detector)
 
 Times are in milliseconds and temperatures in Celsius, as in the SDK.

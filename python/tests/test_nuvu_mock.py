@@ -7,6 +7,7 @@ import pytest
 
 from nuvu import NuvuCamera
 from nuvu.errors import NC_SUCCESS
+from nuvu.sdk import PROTOTYPES
 
 NC_ERROR_CAM_NO_FEATURE = 107
 NC_ERROR_GRAB_TIMEOUT = 214
@@ -29,7 +30,7 @@ class FakeLib:
         self.state = {"exposure": 0.0, "waiting": 0.0, "readout": 5.0, "timeout": 0,
                       "acquiring": 0, "calibrated_em": True, "frame": 0, "skipped": 0,
                       "safe_temp": -60.0, "dont_care": 0, "ccd_temp": -60.0,
-                      "special_mode": 0, "restrictions": None}
+                      "grabber_use": 0, "restrictions": None}
         self.fail = {}
 
     def __getattr__(self, name):
@@ -155,16 +156,17 @@ class FakeLib:
         _set(ref, 250.0)
         return NC_SUCCESS
 
-    def _ncCamSetSpecialMode(self, cam, mode, arguments):
-        self.state["special_mode"] = mode
-        args = arguments and arguments._obj  # pylint: disable=protected-access
-        self.state["restrictions"] = args and (args.mode, args.size_restriction_pixel,
-                                               args.size_restriction_width,
-                                               args.size_restriction_height)
+    def _ncCamSetSpecialMode(self, cam, grabber_use, arguments):
+        self.state["grabber_use"] = grabber_use
+        received = arguments and arguments._obj  # pylint: disable=protected-access
+        self.state["restrictions"] = received and (received.grabber_use,
+                                                   received.pixel_count_multiple,
+                                                   received.width_multiple,
+                                                   received.height_multiple)
         return NC_SUCCESS
 
-    def _ncCamGetSpecialMode(self, cam, mode, arguments):
-        _set(mode, self.state["special_mode"])
+    def _ncCamGetSpecialMode(self, cam, grabber_use, arguments):
+        _set(grabber_use, self.state["grabber_use"])
         return NC_SUCCESS
 
     def _ncCamGetFrameGrabberBufferSize(self, cam, width, height):
@@ -177,6 +179,18 @@ class FakeLib:
         _set(offset_y, 2)
         _set(width, self.width)
         _set(height, self.height)
+        return NC_SUCCESS
+
+    def _ncCamGetControllerPixelDepth(self, cam, bits):
+        _set(bits, 16)
+        return NC_SUCCESS
+
+    def _ncCamGetControllerReadoutTaps(self, cam, taps):
+        _set(taps, 1)
+        return NC_SUCCESS
+
+    def _ncCamGetControllerCameraLinkMode(self, cam, camera_link_mode):
+        _set(camera_link_mode, 24)
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
@@ -475,12 +489,37 @@ def test_serial_only_mode_refused(camera, fake):
     assert camera.is_serial_only() is None
 
 
+def test_serial_only_matches_prototype(camera, fake):
+    """The arguments set_serial_only() passes convert under the real ctypes prototype."""
+    received = []
+
+    def set_special_mode(_cam, grabber_use, arguments):
+        received.append((grabber_use,
+                         arguments.contents.pixel_count_multiple if arguments else None))
+        return NC_SUCCESS
+
+    prototype = ctypes.CFUNCTYPE(ctypes.c_int, *PROTOTYPES["ncCamSetSpecialMode"])
+    fake.ncCamSetSpecialMode = prototype(set_special_mode)
+    assert camera.set_serial_only()
+    assert camera.set_serial_only(False)
+    assert received == [(1, 8), (0, None)]
+
+
 def test_frame_grabber_geometry(camera, fake):
     """Buffer size comes in bytes and lines, the data region in pixels and lines."""
     assert camera.get_frame_grabber_buffer_size() == (256, 130)
     assert camera.get_frame_grabber_data_region() == (0, 2, 128, 128)
     fake.fail["ncCamGetFrameGrabberDataRegion"] = 1
     assert camera.get_frame_grabber_data_region() is None
+
+
+def test_readout_link_settings(camera, fake):
+    """Pixel depth, taps and Camera Link mode are read for configuring an external grabber."""
+    assert camera.get_readout_pixel_depth() == 16
+    assert camera.get_readout_tap_count() == 1
+    assert camera.get_camera_link_mode() == "base"
+    fake.fail["ncCamGetControllerCameraLinkMode"] = 1
+    assert camera.get_camera_link_mode() is None
 
 
 def test_list_cameras(fake):

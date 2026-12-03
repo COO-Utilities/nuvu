@@ -24,11 +24,12 @@ from .sdk import (
     NC_AUTO_CHANNEL,
     NC_AUTO_UNIT,
     Ampli,
+    CameraLinkMode,
     DetectorType,
     Features,
-    SerialOnlyArgs,
+    GrabberUse,
+    SerialOnlyArguments,
     ShutterMode,
-    SpecialMode,
     Temperature,
     TriggerMode,
     VersionType,
@@ -52,9 +53,11 @@ EM_GAIN_LIMIT: Final = 1000
 # (-80 to -30 C, measured 2026-11-03)
 EM_GAIN_MAX_CCD_TEMP: Final = -30.0
 
-# Grabber buffer restrictions (pixel, width, height) for serial-only mode on an EDT board; the
-# SDK applies these whatever is passed (SDK known issue 3.7)
-EDT_SIZE_RESTRICTIONS: Final = (8, 2, 1)
+# EDT board buffer size restrictions for serial-only mode. The SDK applies the board's own
+# restrictions whatever is passed (known issue 3.7 in the SDK 4.13.0 guide)
+EDT_PIXEL_COUNT_MULTIPLE: Final = 8
+EDT_WIDTH_MULTIPLE: Final = 2
+EDT_HEIGHT_MULTIPLE: Final = 1
 
 DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
 
@@ -566,21 +569,26 @@ class NuvuCamera(HardwareSensorBase):
         """ Leave the images to another program on the same grabber channel, or take them back.
 
         In serial-only mode the SDK still sends every setting, start and abort to the camera
-        but no longer receives images, so the read functions fail.
+        but receives no images, so don't use the read functions. Set it again after every
+        connect().
         """
         if not enabled:
-            return self._send_command("ncCamSetSpecialMode", int(SpecialMode.NORMAL), None)
-        arguments = SerialOnlyArgs(int(SpecialMode.SERIAL_ONLY), *EDT_SIZE_RESTRICTIONS)
-        return self._send_command("ncCamSetSpecialMode", int(SpecialMode.SERIAL_ONLY),
+            return self._send_command("ncCamSetSpecialMode", int(GrabberUse.SERIAL_AND_IMAGES),
+                                      None)
+        arguments = SerialOnlyArguments(grabber_use=GrabberUse.SERIAL_ONLY,
+                                        pixel_count_multiple=EDT_PIXEL_COUNT_MULTIPLE,
+                                        width_multiple=EDT_WIDTH_MULTIPLE,
+                                        height_multiple=EDT_HEIGHT_MULTIPLE)
+        return self._send_command("ncCamSetSpecialMode", int(GrabberUse.SERIAL_ONLY),
                                   ctypes.byref(arguments))
 
     def is_serial_only(self) -> bool | None:
         """ True in serial-only mode, None if the SDK query failed. """
-        mode, arguments = ctypes.c_int(), SerialOnlyArgs()
-        if not self._send_command("ncCamGetSpecialMode", ctypes.byref(mode),
+        grabber_use, arguments = ctypes.c_int(), SerialOnlyArguments()
+        if not self._send_command("ncCamGetSpecialMode", ctypes.byref(grabber_use),
                                   ctypes.byref(arguments)):
             return None
-        return mode.value == SpecialMode.SERIAL_ONLY
+        return grabber_use.value == GrabberUse.SERIAL_ONLY
 
     def get_frame_grabber_buffer_size(self) -> tuple[int, int] | None:
         """ Grabber buffer (width in bytes, height in lines) the current settings need. """
@@ -594,6 +602,19 @@ class NuvuCamera(HardwareSensorBase):
             return None
         offset_x, offset_y, width, height = (value.value for value in values)
         return offset_x, offset_y, width, height
+
+    def get_readout_pixel_depth(self) -> int | None:
+        """ Bits per pixel the camera sends to the frame grabber in the current readout mode. """
+        return self._query("ncCamGetControllerPixelDepth", out=ctypes.c_int)
+
+    def get_readout_tap_count(self) -> int | None:
+        """ Number of taps the camera reads out through in the current readout mode. """
+        return self._query("ncCamGetControllerReadoutTaps", out=ctypes.c_int)
+
+    def get_camera_link_mode(self) -> str | None:
+        """ Camera Link configuration the current readout mode needs, e.g. 'base'. """
+        value = self._query("ncCamGetControllerCameraLinkMode", out=ctypes.c_int)
+        return None if value is None else CameraLinkMode(value).name.lower()
 
     def is_em_gain_available(self, calibrated: bool = True) -> bool:
         """ True if the EM gain can be set in the current readout mode.
