@@ -7,7 +7,7 @@ import pytest
 
 from nuvu import NuvuCamera
 from nuvu.errors import NC_SUCCESS
-from nuvu.sdk import PROTOTYPES
+from nuvu.sdk import PROTOTYPES, CameraLinkMode
 
 NC_ERROR_CAM_NO_FEATURE = 107
 NC_ERROR_GRAB_TIMEOUT = 214
@@ -17,6 +17,14 @@ EXAMPLE_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "example.toml
 def _set(ref, value):
     """Write value through a ctypes.byref() output argument."""
     ref._obj.value = value  # pylint: disable=protected-access
+
+
+def _check_prototype(name, args):
+    """Convert args as ctypes would under the real prototype, so a mismatch fails the test."""
+    argtypes = PROTOTYPES[name]
+    assert len(args) == len(argtypes), f"{name} takes {len(argtypes)} arguments"
+    for argtype, arg in zip(argtypes, args):
+        argtype.from_param(arg)
 
 
 class FakeLib:
@@ -39,6 +47,7 @@ class FakeLib:
             raise AttributeError(name)
 
         def call(*args):
+            _check_prototype(name, args)
             self.calls.append((name, args))
             if name in self.fail:
                 return self.fail[name]
@@ -190,7 +199,7 @@ class FakeLib:
         return NC_SUCCESS
 
     def _ncCamGetControllerCameraLinkMode(self, cam, camera_link_mode):
-        _set(camera_link_mode, 24)
+        _set(camera_link_mode, CameraLinkMode.BASE)
         return NC_SUCCESS
 
     def _ncCamGetSize(self, cam, width, height):
@@ -487,22 +496,6 @@ def test_serial_only_mode_refused(camera, fake):
     fake.fail["ncCamGetSpecialMode"] = 1
     assert not camera.set_serial_only()
     assert camera.is_serial_only() is None
-
-
-def test_serial_only_matches_prototype(camera, fake):
-    """The arguments set_serial_only() passes convert under the real ctypes prototype."""
-    received = []
-
-    def set_special_mode(_cam, grabber_use, arguments):
-        received.append((grabber_use,
-                         arguments.contents.pixel_count_multiple if arguments else None))
-        return NC_SUCCESS
-
-    prototype = ctypes.CFUNCTYPE(ctypes.c_int, *PROTOTYPES["ncCamSetSpecialMode"])
-    fake.ncCamSetSpecialMode = prototype(set_special_mode)
-    assert camera.set_serial_only()
-    assert camera.set_serial_only(False)
-    assert received == [(1, 8), (0, None)]
 
 
 def test_frame_grabber_geometry(camera, fake):

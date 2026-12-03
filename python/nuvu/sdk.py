@@ -132,7 +132,7 @@ class GrabberUse(IntEnum):
 
 
 class CameraLinkMode(IntEnum):
-    """Camera Link configuration the current readout mode needs (CameraLinkMode)."""
+    """Camera Link configurations, as ncCamGetControllerCameraLinkMode reports them."""
     # 16-bit pixels, single tap
     DEFAULT = 0
     BASE = 24
