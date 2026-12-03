@@ -124,6 +124,37 @@ class VersionType(IntEnum):
     HARDWARE = 3
 
 
+class GrabberUse(IntEnum):
+    """What the SDK uses the frame grabber for (NcSpecialMode, set by ncCamSetSpecialMode)."""
+    SERIAL_AND_IMAGES = 0
+    # Another program on the same grabber channel takes the images
+    SERIAL_ONLY = 1
+
+
+class CameraLinkMode(IntEnum):
+    """Camera Link configurations, as ncCamGetControllerCameraLinkMode reports them."""
+    # 16-bit pixels, single tap
+    DEFAULT = 0
+    BASE = 24
+    MEDIUM = 48
+    FULL = 64
+    FULL_EX = 72
+    EXTENDED = 80
+
+
+# A ctypes struct is a data layout with no methods of its own
+class SerialOnlyArguments(ctypes.Structure):  # pylint: disable=too-few-public-methods
+    """NcSpecialModeArguments for SERIAL_ONLY: the external grabber's buffer size restrictions.
+
+    The buffer's pixel count, line length in pixels and number of lines must be multiples of
+    these.
+    """
+    _fields_ = [("grabber_use", c_int),
+                ("pixel_count_multiple", c_int),
+                ("width_multiple", c_int),
+                ("height_multiple", c_int)]
+
+
 _INT_P = POINTER(c_int)
 _DBL_P = POINTER(c_double)
 
@@ -159,6 +190,14 @@ PROTOTYPES = {
     "ncCamGetTimeout": [c_void_p, _INT_P],
     "ncCamGetSize": [c_void_p, _INT_P, _INT_P],
     "ncCamGetMaxSize": [c_void_p, _INT_P, _INT_P],
+    # external image acquisition
+    "ncCamSetSpecialMode": [c_void_p, c_int, POINTER(SerialOnlyArguments)],
+    "ncCamGetSpecialMode": [c_void_p, _INT_P, POINTER(SerialOnlyArguments)],
+    "ncCamGetFrameGrabberBufferSize": [c_void_p, _INT_P, _INT_P],
+    "ncCamGetFrameGrabberDataRegion": [c_void_p, _INT_P, _INT_P, _INT_P, _INT_P],
+    "ncCamGetControllerPixelDepth": [c_void_p, _INT_P],
+    "ncCamGetControllerReadoutTaps": [c_void_p, _INT_P],
+    "ncCamGetControllerCameraLinkMode": [c_void_p, _INT_P],
     # readout modes and timing
     "ncCamSetReadoutMode": [c_void_p, c_int],
     "ncCamGetCurrentReadoutMode": [c_void_p, _INT_P, _INT_P, c_char_p, _INT_P, _INT_P],
