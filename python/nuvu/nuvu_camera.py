@@ -9,6 +9,7 @@ Units follow the SDK: times are in milliseconds and temperatures in Celsius.
 from __future__ import annotations
 
 import ctypes
+import os
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -61,6 +62,9 @@ EDT_HEIGHT_MULTIPLE: Final = 1
 
 DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
 
+# The only way to tell the SDK where to write its own logs (default ~/.nuvu/Logs)
+SDK_LOG_DIR_ENV: Final = "NUVU_SDK_LOG_DIR"
+
 # Config file section -> key -> (constructor argument, accepted value types)
 CONFIG_KEYS: Final[Mapping[str, Mapping[str, tuple[str, tuple[type, ...]]]]] = {
     "camera": {
@@ -74,6 +78,9 @@ CONFIG_KEYS: Final[Mapping[str, Mapping[str, tuple[str, tuple[type, ...]]]]] = {
         "allow_raw": ("allow_raw_em_gain", (bool,)),
         "requires_cold": ("em_gain_requires_cold", (bool,)),
         "max_ccd_temp": ("em_gain_max_ccd_temp", (int, float)),
+    },
+    "sdk": {
+        "log_dir": ("sdk_log_dir", (str,)),
     },
 }
 
@@ -97,7 +104,8 @@ class NuvuCamera(HardwareSensorBase):
                  unit: int = NC_AUTO_UNIT, channel: int = NC_AUTO_CHANNEL,
                  em_gain_limit: int = EM_GAIN_LIMIT, allow_raw_em_gain: bool = False,
                  em_gain_requires_cold: bool = True,
-                 em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP):
+                 em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP,
+                 sdk_log_dir: str | None = None):
         """ Initialize the camera driver.
         :param log: If True, log to file
         :param logfile: name of log file (defaults to nuvu_camera.log)
@@ -111,6 +119,8 @@ class NuvuCamera(HardwareSensorBase):
         :param em_gain_requires_cold: refuse EM gain above its minimum while the CCD is
             warmer than em_gain_max_ccd_temp
         :param em_gain_max_ccd_temp: warmest CCD temperature in C that counts as cold
+        :param sdk_log_dir: folder for the SDK's own logs, created if missing; relative to
+            the working directory. None leaves the SDK's default, ~/.nuvu/Logs
         """
         super().__init__(log, logfile)
         self.lib_path = lib_path
@@ -131,6 +141,7 @@ class NuvuCamera(HardwareSensorBase):
         self._em_gain_requires_cold = True
         self.em_gain_requires_cold = em_gain_requires_cold
         self.em_gain_max_ccd_temp = em_gain_max_ccd_temp
+        self.sdk_log_dir = sdk_log_dir
 
     @property
     def em_gain_requires_cold(self) -> bool:
@@ -312,7 +323,9 @@ class NuvuCamera(HardwareSensorBase):
         return error_name(self._last_rc)
 
     def _load_library(self) -> bool:
-        """ Load libnuvu if not already loaded. """
+        """ Load libnuvu if not already loaded, with its log folder set up. """
+        if not self._prepare_sdk_log_dir():
+            return False
         if self._lib is not None:
             return True
         try:
@@ -320,6 +333,22 @@ class NuvuCamera(HardwareSensorBase):
         except OSError as e:
             self.report_error(str(e))
             return False
+        return True
+
+    def _prepare_sdk_log_dir(self) -> bool:
+        """ Create sdk_log_dir and point the SDK's logs at it, if one is set. """
+        if self.sdk_log_dir is None:
+            return True
+        directory = Path(self.sdk_log_dir).resolve()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self.report_error(f"Cannot create the SDK log folder {directory}: {e}")
+            return False
+        # The SDK reads the folder from the environment on every open but never creates it.
+        # Under a service that cannot write the home folder, its default makes every open
+        # fail with NC_ERROR_FAILED_TO_MAKE_DIR
+        os.environ[SDK_LOG_DIR_ENV] = str(directory)
         return True
 
     def _call(self, name: str, *args: object, report: bool = True, lock: bool = True) -> int:

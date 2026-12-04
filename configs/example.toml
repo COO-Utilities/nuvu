@@ -24,3 +24,8 @@ allow_raw = false
 # The owner of a camera instance can still switch it with camera.em_gain_requires_cold.
 requires_cold = true
 max_ccd_temp = -30.0
+
+[sdk]
+# Folder for the SDK's own logs, created if missing; relative to the working directory.
+# Omit for the SDK's default, ~/.nuvu/Logs (a service without access to /home needs it)
+log_dir = "nuvu_sdk"
