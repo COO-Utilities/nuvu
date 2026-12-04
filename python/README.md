@@ -95,11 +95,18 @@ typo cannot silently drop a setting.
 | `em_gain.allow_raw` | `allow_raw_em_gain` | false | Accept raw (uncalibrated) EM gain |
 | `em_gain.requires_cold` | `em_gain_requires_cold` | true | Turn the cold guard on |
 | `em_gain.max_ccd_temp` | `em_gain_max_ccd_temp` | -30.0 | Warmest CCD temperature (C) that counts as cold |
+| `sdk.log_dir` | `sdk_log_dir` | none (`~/.nuvu/Logs`) | Folder for the SDK's own logs, created if missing; relative to the working directory |
 
 The same settings can be passed to the constructor as keyword arguments, for example
 `NuvuCamera(expected_serial="SN06283454", em_gain_max_ccd_temp=-60.0)`. Settings that are
 already parsed, such as a section of a daemon's YAML config with the same `camera` and
 `em_gain` keys, go through `NuvuCamera.from_settings(mapping)` with the same checks.
+
+The SDK takes its log folder only from the `NUVU_SDK_LOG_DIR` environment variable, and does
+not create it. With `sdk.log_dir` set, the driver creates the folder and sets the variable for
+its process before every use of the SDK. A service that cannot write the home folder (systemd's
+`ProtectHome`) needs it: with the SDK's default, every `connect()` fails with
+`NC_ERROR_FAILED_TO_MAKE_DIR`.
 
 ## EM gain safety
 

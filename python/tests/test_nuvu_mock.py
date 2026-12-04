@@ -1,5 +1,6 @@
 """Test NuvuCamera against a fake libnuvu."""
 import ctypes
+import os
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 
 from nuvu import NuvuCamera
 from nuvu.errors import NC_SUCCESS
+from nuvu.nuvu_camera import SDK_LOG_DIR_ENV
 from nuvu.sdk import PROTOTYPES, CameraLinkMode
 
 NC_ERROR_CAM_NO_FEATURE = 107
@@ -572,6 +574,7 @@ def test_config_example():
     assert cam.expected_serial == "SN06283454"
     assert (cam.em_gain_limit, cam.allow_raw_em_gain) == (1000, False)
     assert (cam.em_gain_requires_cold, cam.em_gain_max_ccd_temp) == (True, -30.0)
+    assert cam.sdk_log_dir == "nuvu_sdk"
 
 
 def test_config_missing_keys_keep_defaults(tmp_path: Path):
@@ -591,6 +594,7 @@ def test_config_missing_keys_keep_defaults(tmp_path: Path):
     ("[em_gain]\nlimit = true\n", "em_gain.limit must be int"),
     ("[camera]\nunit = \"0\"\n", "camera.unit must be int"),
     ("[camera]\nserial_number = 6283454\n", "camera.serial_number must be str"),
+    ("[sdk]\nlog_dir = 1\n", "sdk.log_dir must be str"),
     ("[em_gain\n", "Expected"),
 ])
 def test_config_refused(tmp_path: Path, text: str, message: str):
@@ -700,3 +704,48 @@ def test_read_frame_failure(camera, fake):
     """Test a failed read returns None."""
     fake.fail["ncCamReadChronological"] = NC_ERROR_GRAB_TIMEOUT
     assert camera.read_frame() is None
+
+
+def _connect_on(fake, **settings) -> NuvuCamera:
+    """Connect a new camera with these settings on the fake SDK."""
+    cam = NuvuCamera(log=False, **settings)
+    cam._lib = fake  # pylint: disable=protected-access
+    cam.connect()
+    return cam
+
+
+def test_sdk_log_dir_is_made_before_the_camera_opens(fake, tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch):
+    """Test connect creates sdk_log_dir and points the SDK's logs at it."""
+    monkeypatch.delenv(SDK_LOG_DIR_ENV, raising=False)
+    folder = tmp_path / "logs" / "sdk"
+    cam = _connect_on(fake, sdk_log_dir=str(folder))
+    assert cam.connected and folder.is_dir()
+    assert os.environ[SDK_LOG_DIR_ENV] == str(folder.resolve())
+
+
+def test_sdk_log_dir_relative_to_working_directory(fake, tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch):
+    """Test a relative sdk_log_dir lands in the working directory, as a service's logs do."""
+    monkeypatch.delenv(SDK_LOG_DIR_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    _connect_on(fake, sdk_log_dir="nuvu_sdk")
+    assert os.environ[SDK_LOG_DIR_ENV] == str((tmp_path / "nuvu_sdk").resolve())
+
+
+def test_sdk_log_dir_that_cannot_be_made(fake, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Test connect stays disconnected, without calling the SDK, if the folder cannot be made."""
+    monkeypatch.delenv(SDK_LOG_DIR_ENV, raising=False)
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    cam = _connect_on(fake, sdk_log_dir=str(blocker / "sdk"))
+    assert not cam.connected
+    assert not fake.calls
+    assert SDK_LOG_DIR_ENV not in os.environ
+
+
+def test_no_sdk_log_dir_leaves_the_environment(fake, monkeypatch: pytest.MonkeyPatch):
+    """Test the SDK keeps its own log folder when none is configured."""
+    monkeypatch.setenv(SDK_LOG_DIR_ENV, "/set/elsewhere")
+    assert _connect_on(fake).connected
+    assert os.environ[SDK_LOG_DIR_ENV] == "/set/elsewhere"
