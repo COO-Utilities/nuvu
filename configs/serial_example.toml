@@ -4,35 +4,28 @@
 #   from nuvu_serial import NuvuSerialCamera
 #   camera = NuvuSerialCamera.from_config("configs/serial_example.toml")
 #
-# Every key is optional; a missing key keeps the driver's default. Unknown keys are refused.
+# The keys are NuvuSerialCamera's keyword arguments; a missing key keeps its default and an
+# unknown key is refused.
 
 [camera]
 # connect() refuses any other camera (stays disconnected); omit to accept any
-serial_number = "SN06283454"
+expected_serial = "SN06283454"
 # EDT board and Camera Link channel
 board = 0
 channel = 0
 # Readout mode connect() loads (1 to 6 on the HNü 128, see get_readout_modes())
 readout_mode = 1
-
-[serial]
 # EDT config that initcam loads before the serial line opens. Omit to keep the board as it
 # is, e.g. when the frame grabber program has set it up already
 # edt_config = "nuvu_hnu128.cfg"
-library = "/opt/EDTpdv/libpdv.so"
-initcam = "/opt/EDTpdv/initcam"
 # Reply timeout for ordinary commands, in seconds
 timeout_s = 2.0
-
-[em_gain]
 # Highest calibrated EM gain (Nuvu: stay below 1000 unless photon counting)
-limit = 1000
-# Refuse EM gain above its minimum while the CCD is warmer than max_ccd_temp (C)
-requires_cold = true
-max_ccd_temp = -30.0
-
-[temperature]
+em_gain_limit = 1000
+# Refuse EM gain above its minimum while the CCD is warmer than em_gain_max_ccd_temp (C)
+em_gain_requires_cold = true
+em_gain_max_ccd_temp = -30.0
 # CCD temperature (C) from which the camera may be powered off, and the target
 # prepare_shutdown() sets to get there
-safe_shutdown = -60.0
-warmup_target = -55.0
+safe_shutdown_temp = -60.0
+warmup_target_temp = -55.0

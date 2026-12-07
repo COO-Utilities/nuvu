@@ -31,9 +31,6 @@ Repository = "https://github.com/COO-Utilities/nuvu"
 [tool.setuptools]
 packages = ["nuvu", "nuvu_serial"]
 
-[tool.setuptools.package-data]
-nuvu_serial = ["commands.toml"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

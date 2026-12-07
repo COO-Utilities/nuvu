@@ -139,33 +139,31 @@ default.
 
 `NuvuSerialCamera` speaks the camera's CCCPv3 shell through libpdv (`/opt/EDTpdv/libpdv.so`),
 on its own handle beside the program that owns the channel's image DMA. It never imports
-`nuvu`, so its process does not load libnuvu. Its methods, units and EM gain guards follow
-`NuvuCamera`; it never reads images.
+`nuvu`, so its process does not load libnuvu. It never reads images.
 
 ```python
-from nuvu_serial import NuvuSerialCamera
+from nuvu_serial import NuvuSerialCamera, ShutterMode
 
 camera = NuvuSerialCamera.from_config("configs/serial_example.toml")
 camera.connect()            # loads the readout mode; writes no temperature target
 camera.set_target_temperature(-60)
-camera.set_exposure_time(0.0)
+camera.set_shutter_mode(ShutterMode.OPEN)
 camera.start()              # the grabber program takes the frames
 ...
-camera.prepare_shutdown()   # abort, EM gain off, shutter closed, target -55 C
+camera.prepare_shutdown()   # stop, EM gain off, shutter closed, target -55 C
 ```
 
-- `commands.toml` (packaged) lists each setting's commands, whether it applies live or needs
-  the acquisition restarted, and where each command is known from: sent by the SDK to this
-  camera, announced by the camera, or used by camstack and not yet seen on this camera.
-- Replies are verified by their checksum; a bad or missing reply is reported and the call
-  returns None or False.
-- `ChannelLock` (`/run/lock/nuvu_pdv<board>_<channel>.lock`) keeps two programs off the same
-  serial line; `connect()` takes it and `disconnect()` releases it. Bench tools take it too.
-- The EM gain minimum is set with the raw register (`sb 4 0`), which the camera accepts warm
-  or cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with
-  the cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
+- `serial_line.py`: the reply format (lines, OK or ERROR, then a 16-bit checksum), the libpdv
+  port, and `ChannelLock` (`/run/lock/nuvu_pdv<board>_<channel>.lock`), which keeps two
+  programs off the same serial line. `connect()` takes it; bench tools take it too.
+- `camera.py`: one method per setting, each sending its command inline with the camera's
+  reply beside it. Commands not yet seen on this camera say so in a comment.
+  `RESTART_SETTINGS` lists the settings that need the readout stopped while they change.
+- The EM gain minimum zeroes the raw register (`sb 4 0`), which the camera accepts warm or
+  cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with the
+  cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
 - Binning is refused: it needs sequencer registers only Nuvu documents.
-- `nuvu_serial.simulator.SimulatedCamera` answers like the camera, for tests without hardware.
+- `simulator.py`: `SimulatedCamera` answers like the camera, for tests without hardware.
 
 ## Testing
 

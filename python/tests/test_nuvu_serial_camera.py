@@ -3,13 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from nuvu_serial import NuvuSerialCamera, Temperature, VersionType
-from nuvu_serial.link import ChannelLock
+from nuvu_serial import ChannelLock, NuvuSerialCamera, ShutterMode, Temperature, TriggerMode
 from nuvu_serial.simulator import (
     PRODUCT_NUMBER,
     READOUT_TIME_MS,
     SERIAL_NUMBER,
-    CameraState,
     SimulatedCamera,
 )
 
@@ -45,11 +43,6 @@ def fixture_camera(make_camera, simulator):
         driver.disconnect()
 
 
-def cool(simulator):
-    """Bring the simulated CCD inside the EM gain calibration range."""
-    simulator.state.temperatures[Temperature.CCD] = COLD_CCD_C
-
-
 def test_connect_reads_identity_and_loads_the_readout_mode(make_camera, simulator):
     """connect() turns echo off, checks the camera and loads the configured mode."""
     camera = make_camera(expected_serial=SERIAL_NUMBER)
@@ -59,21 +52,21 @@ def test_connect_reads_identity_and_loads_the_readout_mode(make_camera, simulato
     assert camera.get_serial_number() == SERIAL_NUMBER
     assert camera.get_model() == PRODUCT_NUMBER
     assert camera.get_detector_type() == "CCD60"
-    assert camera.get_version(VersionType.FIRMWARE) == "3.1.72 (hnu)"
-    assert camera.get_readout_mode()["ampli_name"] == "EM_10MHz_10MHz"
+    assert camera.get_firmware_version() == "3.1.72 (hnu)"
+    assert camera.get_readout_mode() == 1
 
 
 def test_connect_writes_nothing_thermal(make_camera, simulator):
     """The camera keeps the temperature target it had; connect() never sets one."""
-    target = simulator.state.target
+    target = simulator.target
     make_camera().connect()
     assert not [command for command in simulator.sent if command.startswith("tsp")]
-    assert simulator.state.target == target
+    assert simulator.target == target
 
 
-def test_connect_stops_a_running_acquisition(make_camera, simulator):
+def test_connect_stops_a_running_readout(make_camera, simulator):
     """A camera left reading out is aborted before its readout mode is loaded."""
-    simulator.state.acquiring = True
+    simulator.acquiring = True
     make_camera().connect()
     assert simulator.sent[-2:] == ["abort", "ld 1"]
 
@@ -98,9 +91,9 @@ def test_connect_refuses_a_held_channel(make_camera, simulator, tmp_path):
     assert not simulator.sent
 
 
-def test_disconnect_aborts_and_releases(camera, simulator, tmp_path):
+def test_disconnect_stops_and_releases(camera, simulator, tmp_path):
     """disconnect() stops a readout and frees the channel for others."""
-    simulator.state.acquiring = True
+    simulator.acquiring = True
     camera.disconnect()
     assert simulator.sent == ["ss", "abort"]
     assert simulator.closed
@@ -112,30 +105,27 @@ def test_temperatures(camera, simulator):
     """Each component's temperature comes from its place in the status reply."""
     assert camera.get_temperature() == 10.4
     assert camera.get_temperature(Temperature.HEATSINK) == 20.92
-    assert camera.get_target_temperature() == simulator.state.target
+    assert camera.get_target_temperature() == simulator.target
     assert camera.set_target_temperature(-60)
     assert simulator.sent[-1] == "tsp 1 -60"
     assert camera.get_target_temperature() == -60.0
 
 
 def test_prepare_shutdown(camera, simulator):
-    """The safe state stops, zeroes EM gain raw, closes the shutter and aims warm."""
-    simulator.state.acquiring = True
-    simulator.state.shutter = 0
+    """The safe state stops, zeroes the raw EM gain, closes the shutter and aims warm."""
+    simulator.acquiring = True
+    simulator.shutter = 0
     assert camera.prepare_shutdown()
     assert simulator.sent == ["abort", "sb 4 0", "ssm -2", "tsp 1 -55"]
-    assert not simulator.state.acquiring
-    assert camera.get_safe_shutdown_temperature() == -60.0
-    with pytest.raises(ValueError):
-        camera.prepare_shutdown(blocking=True)
+    assert not simulator.acquiring
 
 
 def test_em_gain_minimum_works_warm(camera, simulator):
-    """The minimum switches multiplication off through the raw register, warm or cold."""
-    simulator.state.em_raw = 50
+    """The minimum zeroes the raw register, which the camera accepts warm or cold."""
+    simulator.em_raw = 50
     assert camera.set_em_gain(1)
     assert simulator.sent == ["sb 4 0"]
-    assert simulator.state.em_raw == 0
+    assert simulator.em_raw == 0
     simulator.sent.clear()
     assert camera.get_em_gain() == 1
     assert simulator.sent == ["rb 4"]
@@ -145,12 +135,12 @@ def test_em_gain_refused_warm(camera, simulator):
     """Raising EM gain on a warm CCD is refused before anything is sent to the camera."""
     assert not camera.set_em_gain(10)
     assert simulator.sent == ["ss"]
-    assert simulator.state.em_raw == 0
+    assert simulator.em_raw == 0
 
 
 def test_em_gain_set_cold(camera, simulator):
     """With the CCD cold, calibrated gain is set and read back."""
-    cool(simulator)
+    simulator.temperatures[Temperature.CCD] = COLD_CCD_C
     assert camera.set_em_gain(100)
     assert simulator.sent[-1] == "seg 100"
     assert camera.get_em_gain() == 100
@@ -158,7 +148,7 @@ def test_em_gain_set_cold(camera, simulator):
 
 def test_em_gain_limit(camera, simulator):
     """Gain above the limit is refused even when cold."""
-    cool(simulator)
+    simulator.temperatures[Temperature.CCD] = COLD_CCD_C
     assert not camera.set_em_gain(1001)
     assert not simulator.sent
 
@@ -174,20 +164,20 @@ def test_em_gain_guard_off_still_meets_the_camera(make_camera, simulator):
 
 def test_readout_modes(camera, simulator):
     """Modes are numbered from 1; loading one resets the gains."""
-    modes = camera.get_readout_modes()
-    assert [mode["mode"] for mode in modes] == [1, 2, 3, 4, 5, 6]
-    assert modes[1]["horiz_freq"] == 10_000_000 and modes[1]["vert_freq"] == 5_000_000
-    simulator.state.analog_gain = 4
+    assert camera.get_readout_modes() == {1: "EM_10MHz_10MHz", 2: "EM_10MHz_5MHz",
+                                          3: "EM_10MHz_2MHz", 4: "EM_20MHz_10MHz",
+                                          5: "EM_20MHz_5MHz", 6: "EM_20MHz_2MHz"}
+    simulator.analog_gain = 4
     assert camera.set_readout_mode(2)
     assert camera.get_analog_gain() == 1
-    assert camera.get_readout_mode()["mode"] == 2
+    assert camera.get_readout_mode() == 2
 
 
-def test_readout_mode_refused_while_acquiring(camera):
+def test_readout_mode_refused_while_reading(camera):
     """The camera refuses a mode load while reading out; the driver keeps the old mode."""
     camera.start()
     assert not camera.set_readout_mode(3)
-    assert camera.get_readout_mode()["mode"] == 1
+    assert camera.get_readout_mode() == 1
 
 
 def test_times_and_framerate(camera):
@@ -200,15 +190,14 @@ def test_times_and_framerate(camera):
 
 
 def test_trigger_and_shutter(camera, simulator):
-    """Modes are set by name and read back by name."""
-    assert camera.get_trigger_mode() == ("INTERNAL", 1)
-    assert camera.set_trigger_mode("ext_low_high", 2)
+    """Modes are set and read back as enum members."""
+    assert camera.get_trigger_mode() is TriggerMode.INTERNAL
+    assert camera.set_trigger_mode(TriggerMode.EXT_LOW_HIGH, 2)
     assert simulator.sent[-1] == "stm 1 2"
-    assert camera.get_shutter_mode() == "CLOSE"
-    assert camera.set_shutter_mode("open")
-    assert camera.get_shutter_mode() == "OPEN"
-    with pytest.raises(ValueError, match="expected one of"):
-        camera.set_shutter_mode("ajar")
+    assert camera.get_trigger_mode() is TriggerMode.EXT_LOW_HIGH
+    assert camera.get_shutter_mode() is ShutterMode.CLOSE
+    assert camera.set_shutter_mode(ShutterMode.OPEN)
+    assert camera.get_shutter_mode() is ShutterMode.OPEN
 
 
 def test_binning_is_refused(camera, simulator):
@@ -218,7 +207,7 @@ def test_binning_is_refused(camera, simulator):
     assert not simulator.sent
 
 
-def test_acquisition(camera):
+def test_start_and_abort(camera):
     """start() and abort() switch the camera's state."""
     assert camera.is_acquiring() is False
     assert camera.start()
@@ -233,14 +222,6 @@ def test_analog_gain_and_offset(camera):
     assert camera.set_analog_gain(2) and camera.set_analog_offset(4000)
     assert camera.get_analog_gain() == 2
     assert camera.get_analog_offset() == 4000
-
-
-def test_frame_geometry(camera):
-    """The grabber geometry comes from the command table."""
-    assert camera.is_serial_only()
-    assert camera.get_frame_grabber_buffer_size() == (256, 134)
-    assert camera.get_frame_grabber_data_region() == (0, 4, 128, 130)
-    assert camera.get_readout_pixel_depth() == 16
 
 
 def test_corrupt_reply_is_an_error_not_a_crash(camera, simulator):
@@ -265,10 +246,10 @@ def test_commands_need_a_connection(make_camera, simulator):
 
 
 def test_telemetry(camera):
-    """Every telemetry item reads a value from the camera."""
-    items = camera.telemetry_items()
-    assert {"ccd_temp", "target_temp", "em_gain", "readout_time"} <= set(items)
-    assert all(camera.get_atomic_value(name) is not None for name in items)
+    """Telemetry items are temperatures by component and the EM gain."""
+    assert camera.get_atomic_value("ccd_temp") == 10.4
+    assert camera.get_atomic_value("power_supply_temp") == 26.12
+    assert camera.get_atomic_value("em_gain") == 1
     assert camera.get_atomic_value("nothing") is None
 
 
@@ -281,20 +262,9 @@ def test_from_config_example(tmp_path):
     assert camera.safe_shutdown_temp == -60.0
 
 
-@pytest.mark.parametrize("settings", [
-    {"camera": {"unit": 0}},
-    {"cooling": {}},
-    {"em_gain": {"requires_cold": 1}},
-    {"camera": {"board": True}},
-])
-def test_from_settings_refuses_bad_settings(settings):
-    """Unknown sections and keys, and wrong types, are errors."""
-    with pytest.raises(ValueError):
-        NuvuSerialCamera.from_settings(settings, log=False)
-
-
-def test_simulator_starts_like_the_camera():
-    """The simulated camera starts warm and idle with EM gain off."""
-    state = CameraState()
-    assert state.temperatures[Temperature.CCD] > 0
-    assert state.em_raw == 0 and not state.acquiring
+def test_from_config_refuses_unknown_keys(tmp_path):
+    """A typo in the config is an error, not a silently ignored key."""
+    config = tmp_path / "camera.toml"
+    config.write_text("[camera]\nunit = 0\n", encoding="utf-8")
+    with pytest.raises(TypeError, match="unit"):
+        NuvuSerialCamera.from_config(config, log=False)

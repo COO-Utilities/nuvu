@@ -4,29 +4,26 @@ Kept apart from the nuvu package, whose import loads libnuvu and its own C++ run
 process that only talks to the camera over serial should not carry the SDK.
 """
 from .camera import (
+    FRAME_BUFFER_BYTES_LINES,
+    FRAME_DATA_REGION,
+    PIXEL_DEPTH,
+    RESTART_SETTINGS,
     NuvuSerialCamera,
     ShutterMode,
     Temperature,
     TriggerMode,
-    VersionType,
 )
-from .link import ChannelLock, PdvSerialPort, SerialLink, SerialPort
-from .protocol import ProtocolError, Reply
-from .table import Apply, CommandTable, load_table
+from .serial_line import ChannelLock, ProtocolError
 
 __all__ = [
-    "Apply",
+    "FRAME_BUFFER_BYTES_LINES",
+    "FRAME_DATA_REGION",
+    "PIXEL_DEPTH",
+    "RESTART_SETTINGS",
     "ChannelLock",
-    "CommandTable",
     "NuvuSerialCamera",
-    "PdvSerialPort",
     "ProtocolError",
-    "Reply",
-    "SerialLink",
-    "SerialPort",
     "ShutterMode",
     "Temperature",
     "TriggerMode",
-    "VersionType",
-    "load_table",
 ]
