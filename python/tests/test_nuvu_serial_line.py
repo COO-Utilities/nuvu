@@ -3,6 +3,7 @@ import pytest
 
 from nuvu_serial.serial_line import (
     ChannelLock,
+    PdvSerialPort,
     ProtocolError,
     SerialLine,
     checksum,
@@ -118,6 +119,15 @@ def test_ask_assembles_a_reply_split_across_reads():
     assert port.written == ["rtsp 1"]
 
 
+def test_ask_adds_the_command_end():
+    """The command end goes after every command; the port adds its own terminator."""
+    port = ScriptedPort(encode_reply(["0.000000"]), b"Echo is now off\r\nOK")
+    line = SerialLine(port, command_end="\n")
+    line.ask("se", timeout_s=1.0)
+    line.send("echo 0", wait_s=10.0)
+    assert port.written == ["se\n", "echo 0\n"]
+
+
 def test_ask_drains_leftovers_first():
     """Bytes waiting before a command, e.g. a late reply, are not taken as its reply."""
     port = ScriptedPort(encode_reply(["0.000000"]))
@@ -157,3 +167,48 @@ def test_channel_lock_is_exclusive(tmp_path):
     second.acquire()
     second.release()
     assert first.path.name == "nuvu_pdv0_0.lock"
+
+
+class FakePdvLib:
+    """Stands in for libpdv: bytes waiting on the line, and the calls made."""
+    # pylint: disable=missing-function-docstring
+
+    def __init__(self, waiting: bytes, wait_cap: int) -> None:
+        self.waiting = waiting
+        self.wait_cap = wait_cap
+        self.waits: list[int] = []
+
+    def pdv_serial_wait(self, device, msecs, count):  # pylint: disable=unused-argument
+        self.waits.append(msecs)
+        return min(len(self.waiting), self.wait_cap)
+
+    def pdv_serial_get_numbytes(self, device):  # pylint: disable=unused-argument
+        return len(self.waiting)
+
+    def pdv_serial_read(self, device, buffer, size):  # pylint: disable=unused-argument
+        data, self.waiting = self.waiting[:size], self.waiting[size:]
+        buffer.value = data
+        return len(data)
+
+
+def fake_pdv_port(lib: FakePdvLib) -> PdvSerialPort:
+    """A PdvSerialPort on a fake library, skipping the real open."""
+    port = PdvSerialPort.__new__(PdvSerialPort)
+    port._lib, port._device = lib, 1  # pylint: disable=protected-access
+    return port
+
+
+def test_pdv_read_never_asks_for_the_default_timeout():
+    """libpdv takes 0 ms as its 1000 ms default, so short waits ask for 1 ms."""
+    lib = FakePdvLib(b"", wait_cap=1)
+    port = fake_pdv_port(lib)
+    for timeout_s in (0.0, 0.0004, 0.005):
+        assert port.read(timeout_s) == b""
+    assert lib.waits == [1, 1, 5]
+
+
+def test_pdv_read_takes_every_waiting_byte():
+    """A wait count capped at one byte still reads all that is waiting."""
+    reply = encode_reply(["0.000000"])
+    port = fake_pdv_port(FakePdvLib(reply, wait_cap=1))
+    assert port.read(1.0) == reply

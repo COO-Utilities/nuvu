@@ -4,7 +4,9 @@ from pathlib import Path
 import pytest
 
 from nuvu_serial import ChannelLock, NuvuSerialCamera, ShutterMode, Temperature, TriggerMode
+from nuvu_serial.camera import READOUT_MODE_TIMEOUT_S
 from nuvu_serial.simulator import (
+    LOADED_READOUT_TIME_MS,
     PRODUCT_NUMBER,
     READOUT_TIME_MS,
     SERIAL_NUMBER,
@@ -13,7 +15,11 @@ from nuvu_serial.simulator import (
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "serial_example.toml"
 COLD_CCD_C = -60.0
-CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1"]
+CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", "ssva 12 3", "ssva 7 3"]
+# Longest readout mode load logged: ld 1, first load after power-up (2026-12-04)
+LONGEST_MODE_LOAD_S = 15.3
+# MFRATE of the frames taken through the SDK in November
+NOVEMBER_FRAMERATE_HZ = 524.2
 
 
 @pytest.fixture(name="simulator")
@@ -68,7 +74,7 @@ def test_connect_stops_a_running_readout(make_camera, simulator):
     """A camera left reading out is aborted before its readout mode is loaded."""
     simulator.acquiring = True
     make_camera().connect()
-    assert simulator.sent[-2:] == ["abort", "ld 1"]
+    assert simulator.sent[3:7] == ["ss", "re 0", "abort", "ld 1"]
 
 
 def test_connect_refuses_another_camera(make_camera, simulator, tmp_path):
@@ -95,7 +101,7 @@ def test_disconnect_stops_and_releases(camera, simulator, tmp_path):
     """disconnect() stops a readout and frees the channel for others."""
     simulator.acquiring = True
     camera.disconnect()
-    assert simulator.sent == ["ss", "abort"]
+    assert simulator.sent == ["ss", "re 0", "abort"]
     assert simulator.closed
     with ChannelLock(0, 0, tmp_path):
         pass
@@ -116,7 +122,7 @@ def test_prepare_shutdown(camera, simulator):
     simulator.acquiring = True
     simulator.shutter = 0
     assert camera.prepare_shutdown()
-    assert simulator.sent == ["abort", "sb 4 0", "ssm -2", "tsp 1 -55"]
+    assert simulator.sent == ["re 0", "abort", "sb 4 0", "ssm -2", "tsp 1 -55"]
     assert not simulator.acquiring
 
 
@@ -173,6 +179,28 @@ def test_readout_modes(camera, simulator):
     assert camera.get_readout_mode() == 2
 
 
+def test_readout_setup_is_configurable(make_camera, simulator):
+    """Without the SDK's sequencer writes the readout is slower; the writes are settings."""
+    camera = make_camera(readout_setup=())
+    camera.connect()
+    assert simulator.sent[-1] == "ld 1"
+    assert camera.get_readout_time() == pytest.approx(LOADED_READOUT_TIME_MS)
+
+
+def test_command_end_and_start_are_configurable(make_camera, simulator):
+    """The terminator and start command can follow the bench without a driver change."""
+    camera = make_camera(command_end="\n", start_command="re -2")
+    camera.connect()
+    assert simulator.written[-1] == "ssva 7 3\n"
+    assert camera.start()
+    assert simulator.written[-1] == "re -2\n"
+
+
+def test_readout_mode_timeout_covers_the_logged_loads():
+    """A mode load after power-up took 15.3 s; the timeout leaves room for it."""
+    assert READOUT_MODE_TIMEOUT_S >= 1.5 * LONGEST_MODE_LOAD_S
+
+
 def test_readout_mode_refused_while_reading(camera):
     """The camera refuses a mode load while reading out; the driver keeps the old mode."""
     camera.start()
@@ -183,7 +211,7 @@ def test_readout_mode_refused_while_reading(camera):
 def test_times_and_framerate(camera):
     """The nominal rate is set by the readout until the exposure is longer."""
     assert camera.get_readout_time() == pytest.approx(READOUT_TIME_MS)
-    assert camera.get_framerate_nominal() == pytest.approx(1000 / READOUT_TIME_MS)
+    assert camera.get_framerate_nominal() == pytest.approx(NOVEMBER_FRAMERATE_HZ, abs=0.05)
     assert camera.set_exposure_time(10) and camera.set_waiting_time(2.5)
     assert camera.get_exposure_time() == 10.0
     assert camera.get_framerate_nominal() == pytest.approx(1000 / 12.5)

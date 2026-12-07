@@ -14,7 +14,10 @@ SERIAL_NUMBER: Final = "SN06283454"
 PRODUCT_NUMBER: Final = "HA0128A1VUC000S"
 READOUT_MODES: Final = ("Config", "EM_10MHz_10MHz", "EM_10MHz_5MHz", "EM_10MHz_2MHz",
                         "EM_20MHz_10MHz", "EM_20MHz_5MHz", "EM_20MHz_2MHz")
-READOUT_TIME_MS: Final = 1.949183
+# Readout time after ld 1, and after the SDK's sequencer writes that follow it
+LOADED_READOUT_TIME_MS: Final = 1.949183
+READOUT_TIME_MS: Final = 1.907712
+SDK_SEQUENCER_WRITES: Final = frozenset({("12", "3"), ("7", "3")})
 CALIBRATION_WARMEST_C: Final = -30.0
 DEFAULT_OFFSET: Final = 5800
 VERSION_LINES: Final = ("", f"Serial number: {SERIAL_NUMBER}",
@@ -32,7 +35,8 @@ Reply = tuple[list[str], bool]
 class SimulatedCamera:
     """A SerialPort that answers like the camera; tests read and change its attributes.
 
-    Every command written is kept in sent; pending holds the bytes the next read returns.
+    written keeps what was written, sent the commands without their line end; pending holds
+    the bytes the next read returns.
     """
     # pylint: disable=too-many-instance-attributes
 
@@ -48,6 +52,8 @@ class SimulatedCamera:
         self.analog_gain = 1
         self.analog_offset = DEFAULT_OFFSET
         self.acquiring = False
+        self.sequencer_writes: set[tuple[str, ...]] = set()
+        self.written: list[str] = []
         self.sent: list[str] = []
         self.pending = b""
         self.closed = False
@@ -58,7 +64,8 @@ class SimulatedCamera:
             "ld": self._load,
             "se": lambda args: self._number("exposure", args),
             "sw": lambda args: self._number("waiting", args),
-            "rsrt": lambda _: ([f"{READOUT_TIME_MS:.6f}"], True),
+            "rsrt": lambda _: ([f"{self._readout_time():.6f}"], True),
+            "ssva": self._sequencer_write,
             "rtsp": lambda _: ([f"1: {self.target:.3f}"], True),
             "tsp": self._set_target,
             "ssm": self._shutter,
@@ -74,7 +81,8 @@ class SimulatedCamera:
 
     def write(self, command: str) -> None:
         """Take a command and queue the camera's reply."""
-        self.sent.append(command)
+        self.written.append(command)
+        self.sent.append(command.rstrip("\r\n"))
         name, *args = command.split()
         if name == "echo":
             # The camera sends no checksum when it switches echo
@@ -105,7 +113,17 @@ class SimulatedCamera:
             return [], False
         self.em_raw, self.em_gain = 0, 1
         self.analog_gain, self.analog_offset = 1, DEFAULT_OFFSET
+        self.sequencer_writes.clear()
         return list(MODE_LINES), True
+
+    def _sequencer_write(self, args: list[str]) -> Reply:
+        self.sequencer_writes.add(tuple(args))
+        return [], True
+
+    def _readout_time(self) -> float:
+        if SDK_SEQUENCER_WRITES <= self.sequencer_writes:
+            return READOUT_TIME_MS
+        return LOADED_READOUT_TIME_MS
 
     def _number(self, attribute: str, args: list[str]) -> Reply:
         if args:

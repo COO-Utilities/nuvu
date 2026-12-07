@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import IntEnum
 from pathlib import Path
 from typing import Any, Final
@@ -32,10 +32,20 @@ DEFAULT_INITCAM: Final = "/opt/EDTpdv/initcam"
 # Nuvu's preferred readout mode, valid on every camera (SDK examples)
 DEFAULT_READOUT_MODE: Final = 1
 DEFAULT_TIMEOUT_S: Final = 2.0
-# Loading a readout mode reprograms the sequencer; the SDK's took about 0.5 s
-READOUT_MODE_TIMEOUT_S: Final = 10.0
+# ld 1 took 15.3 s on the first load after power-up and 5.1 s after that (2026-12-04)
+READOUT_MODE_TIMEOUT_S: Final = 30.0
 INITCAM_TIMEOUT_S: Final = 30.0
 ECHO_WAIT_S: Final = 0.5
+# Added to every command before the EDT config's serial_term. Nothing: Nuvu's own EDT config
+# (nc_16cl.cfg, loaded by the SDK on 2026-12-04) ends commands with serial_term <0a 0d>, the
+# same LF CR that camstack sends to KalAO's HNü 128
+DEFAULT_COMMAND_END: Final = ""
+# Sequencer writes the SDK sends after every readout mode load. They set the 128 x 134 line
+# readout and the 1.907712 ms readout time (524.2 Hz) of every frame taken so far; without
+# them the camera reads 1.949183 ms. Their meaning is not documented
+DEFAULT_READOUT_SETUP: Final = ("ssva 12 3", "ssva 7 3")
+# camstack's continuous start; not yet seen on this camera
+DEFAULT_START_COMMAND: Final = "re -1"
 # Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
 EM_GAIN_LIMIT: Final = 1000
 EM_GAIN_MINIMUM: Final = 1
@@ -52,7 +62,8 @@ MS_PER_S: Final = 1000.0
 # Settings that need the readout and the grabber stopped while they change
 RESTART_SETTINGS: Final = frozenset({"readout_mode", "trigger_mode", "analog_gain",
                                      "analog_offset", "binning"})
-# What the grabber receives for every EM readout mode at 1x1, as the SDK reported it
+# What the grabber receives for every EM readout mode at 1x1 after DEFAULT_READOUT_SETUP, as
+# the SDK reported it
 FRAME_BUFFER_BYTES_LINES: Final = (256, 134)
 FRAME_DATA_REGION: Final = (0, 4, 128, 130)  # x offset, y offset, width, height in pixels
 PIXEL_DEPTH: Final = 16
@@ -99,6 +110,9 @@ class NuvuSerialCamera(HardwareSensorBase):
                  em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP,
                  safe_shutdown_temp: float = SAFE_SHUTDOWN_TEMP,
                  warmup_target_temp: float = WARMUP_TARGET_TEMP,
+                 command_end: str = DEFAULT_COMMAND_END,
+                 readout_setup: Sequence[str] = DEFAULT_READOUT_SETUP,
+                 start_command: str = DEFAULT_START_COMMAND,
                  port_factory: Callable[[int, int], SerialPort] | None = None,
                  lock_directory: Path = LOCK_DIRECTORY) -> None:
         """Set up the driver; nothing is sent until connect().
@@ -108,12 +122,16 @@ class NuvuSerialCamera(HardwareSensorBase):
         :param channel: Camera Link channel on the board
         :param readout_mode: readout mode connect() loads
         :param edt_config: EDT config file initcam loads before the serial line opens; None
-            keeps the board as it is
+            keeps the board as it is. initcam resets the channel, so never set it while a
+            grabber program runs on the channel
         :param em_gain_limit: highest calibrated EM gain set_em_gain() accepts
         :param em_gain_requires_cold: refuse EM gain above its minimum on a warm CCD
         :param em_gain_max_ccd_temp: warmest CCD temperature that counts as cold
         :param safe_shutdown_temp: CCD temperature from which the camera may be powered off
         :param warmup_target_temp: target prepare_shutdown() sets
+        :param command_end: added to every command before the EDT config's serial_term
+        :param readout_setup: commands sent after every readout mode load
+        :param start_command: starts a continuous readout
         :param port_factory: opens the serial line for (board, channel); libpdv by default
         """
         super().__init__(log, logfile)
@@ -131,6 +149,9 @@ class NuvuSerialCamera(HardwareSensorBase):
         self.em_gain_max_ccd_temp = em_gain_max_ccd_temp
         self.safe_shutdown_temp = safe_shutdown_temp
         self.warmup_target_temp = warmup_target_temp
+        self.command_end = command_end
+        self.readout_setup = tuple(readout_setup)
+        self.start_command = start_command
         self._port_factory = port_factory or self._open_pdv
         self._channel_lock = ChannelLock(board, channel, lock_directory)
         self._line: SerialLine | None = None
@@ -184,7 +205,8 @@ class NuvuSerialCamera(HardwareSensorBase):
         try:
             self._channel_lock.acquire()
             self._run_initcam()
-            self._line = SerialLine(self._port_factory(self.board, self.channel))
+            self._line = SerialLine(self._port_factory(self.board, self.channel),
+                                    self.command_end)
             # The camera echoes commands until told not to; this answer has no checksum
             self._line.send("echo 0", ECHO_WAIT_S)
         except (OSError, RuntimeError) as error:
@@ -274,13 +296,14 @@ class NuvuSerialCamera(HardwareSensorBase):
     def _ask_number(self, command: str) -> float | None:
         """Send a query and read the number its reply starts with.
 
-        Replies read like '0.000000', '-2', '1: -44.990' or '4: 0 (25.609 V)'.
+        Replies read like '0.000000', '-2', '1: -44.990', '4: 0 (25.609 V)' or
+        'emgain: 100.00, ...'.
         """
         lines = self._ask(command)
         if lines is None:
             return None
         try:
-            return float(lines[0].split(":", 1)[-1].split()[0])
+            return float(lines[0].split(":", 1)[-1].split()[0].rstrip(","))
         except (IndexError, ValueError):
             self.report_error(f"unexpected reply to {command!r}: {lines!r}")
             return None
@@ -357,9 +380,18 @@ class NuvuSerialCamera(HardwareSensorBase):
         return self._loaded_mode
 
     def set_readout_mode(self, mode: int) -> bool:
-        """Load a readout mode; resets EM gain, analog gain and offset. Refused while reading."""
-        # ld <mode> prints progress, then the mode's settings and commands
+        """Load a readout mode and apply readout_setup. Refused while reading out.
+
+        Resets EM gain, analog gain and offset. Takes 5 s, 15 s on the first load after
+        power-up.
+        """
+        # ld <mode> prints progress, then the mode's sequencer variables and commands. A
+        # refused load leaves the camera in its old mode
         if not self._send_command(f"ld {mode:d}", READOUT_MODE_TIMEOUT_S):
+            return False
+        # Loaded but not set up: the readout is not the one the frame constants describe
+        self._loaded_mode = None
+        if not all(self._send_command(command) for command in self.readout_setup):
             return False
         self._loaded_mode = mode
         return True
@@ -449,11 +481,11 @@ class NuvuSerialCamera(HardwareSensorBase):
 
     def start(self) -> bool:
         """Start a continuous readout; the grabber takes the frames."""
-        return self._send_command("re -1")  # camstack's; not yet seen on this camera
+        return self._send_command(self.start_command)
 
     def abort(self) -> bool:
-        """Stop the readout."""
-        return self._send_command("abort")
+        """Stop the readout, as the SDK does: no more images, then abort."""
+        return all([self._send_command("re 0"), self._send_command("abort")])
 
     # Gains
 
@@ -469,12 +501,8 @@ class NuvuSerialCamera(HardwareSensorBase):
         if int(raw) == 0:
             return EM_GAIN_MINIMUM
         # seg: "emgain: 100.00, ..." (camstack's format; not yet seen on this camera)
-        gain = _fields(self._ask("seg")).get("emgain", "").split(",")[0]
-        try:
-            return round(float(gain))
-        except ValueError:
-            self.report_error(f"unexpected EM gain reply {self._last_reply!r}")
-            return None
+        gain = self._ask_number("seg")
+        return None if gain is None else round(gain)
 
     def set_em_gain(self, gain: int) -> bool:
         """Set the calibrated EM gain; the minimum zeroes the raw register instead.

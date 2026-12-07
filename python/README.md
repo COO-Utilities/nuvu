@@ -162,6 +162,13 @@ camera.prepare_shutdown()   # stop, EM gain off, shutter closed, target -55 C
 - The EM gain minimum zeroes the raw register (`sb 4 0`), which the camera accepts warm or
   cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with the
   cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
+- Every readout mode load (`ld <mode>`, 5 s; 15 s the first time after power-up) is followed
+  by the SDK's sequencer writes (`readout_setup`, default `ssva 12 3`, `ssva 7 3`). They give
+  the 128 x 134 line readout at 1.907712 ms (524.2 Hz) that every frame so far was taken with,
+  and that `FRAME_BUFFER_BYTES_LINES` and `FRAME_DATA_REGION` describe.
+- The EDT config's `serial_term` ends each command: Nuvu's `nc_16cl.cfg` uses `<0a 0d>`.
+  `command_end`, `readout_setup` and `start_command` are settings, so a camera that answers
+  differently on the bench needs a config change, not a driver change.
 - Binning is refused: it needs sequencer registers only Nuvu documents.
 - `simulator.py`: `SimulatedCamera` answers like the camera, for tests without hardware.
 

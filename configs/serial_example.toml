@@ -15,8 +15,9 @@ board = 0
 channel = 0
 # Readout mode connect() loads (1 to 6 on the HNü 128, see get_readout_modes())
 readout_mode = 1
-# EDT config that initcam loads before the serial line opens. Omit to keep the board as it
-# is, e.g. when the frame grabber program has set it up already
+# EDT config that initcam loads before the serial line opens. Its serial_term ends every
+# command; Nuvu's own config (NuvuCameras/Plugins/nc_grab_edt/nc_16cl.cfg) uses <0a 0d>.
+# initcam resets the channel: omit this key when a frame grabber program sets up the board
 # edt_config = "nuvu_hnu128.cfg"
 # Reply timeout for ordinary commands, in seconds
 timeout_s = 2.0
@@ -29,3 +30,12 @@ em_gain_max_ccd_temp = -30.0
 # prepare_shutdown() sets to get there
 safe_shutdown_temp = -60.0
 warmup_target_temp = -55.0
+
+# Settings to match the camera's behaviour on the bench without a driver change; the
+# defaults are what the SDK or camstack sent
+# Added to each command before the EDT config's serial_term
+command_end = ""
+# Sent after every readout mode load; the SDK's writes give the 128 x 134 line readout
+readout_setup = ["ssva 12 3", "ssva 7 3"]
+# Starts a continuous readout (camstack's)
+start_command = "re -1"

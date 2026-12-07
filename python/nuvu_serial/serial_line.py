@@ -25,9 +25,10 @@ LOCK_DIRECTORY: Final = Path("/run/lock")
 ENCODING: Final = "latin1"
 LINE_END: Final = b"\r\n"
 CHECKSUM_MASK: Final = 0xFFFF
-# Leftover bytes are drained before each command, for at most DRAIN_LIMIT_S so that a noisy
-# line cannot stall every command
-DRAIN_READ_S: Final = 0.02
+# Leftover bytes, such as the CR LF after a checksum, are drained before each command for at
+# most DRAIN_LIMIT_S, so that a noisy line cannot stall every command. Two bytes take 0.2 ms
+# at 115200 baud
+DRAIN_READ_S: Final = 0.005
 DRAIN_LIMIT_S: Final = 0.2
 MS_PER_S: Final = 1000
 
@@ -87,8 +88,10 @@ def encode_reply(lines: list[str] | tuple[str, ...], ok: bool = True) -> bytes:
 class SerialLine:
     """Sends one command at a time and returns its verified reply."""
 
-    def __init__(self, port: SerialPort) -> None:
+    def __init__(self, port: SerialPort, command_end: str = "") -> None:
+        """Wrap port; command_end is added to every command, before the port's terminator."""
         self._port = port
+        self._command_end = command_end
         self._lock = threading.Lock()
 
     def ask(self, command: str, timeout_s: float) -> list[str]:
@@ -106,7 +109,7 @@ class SerialLine:
     def send(self, command: str, wait_s: float) -> None:
         """Send a command whose reply has no checksum (echo 0) and discard its reply."""
         with self._lock:
-            self._exchange(command, wait_s, lambda data: b"OK\r\n" in data)
+            self._exchange(command, wait_s, lambda data: data.rstrip().endswith(b"OK"))
 
     def close(self) -> None:
         """Close the port."""
@@ -115,7 +118,7 @@ class SerialLine:
     def _exchange(self, command: str, timeout_s: float,
                   complete: Callable[[bytes], object]) -> bytes:
         self._drain()
-        self._port.write(command)
+        self._port.write(command + self._command_end)
         data = b""
         deadline = time.monotonic() + timeout_s
         while not complete(data) and (remaining := deadline - time.monotonic()) > 0:
@@ -146,6 +149,8 @@ class PdvSerialPort:
         self._lib.pdv_serial_wait.restype = ctypes.c_int
         self._lib.pdv_serial_read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
         self._lib.pdv_serial_read.restype = ctypes.c_int
+        self._lib.pdv_serial_get_numbytes.argtypes = [ctypes.c_void_p]
+        self._lib.pdv_serial_get_numbytes.restype = ctypes.c_int
         self._lib.pdv_close.argtypes = [ctypes.c_void_p]
         self._lib.pdv_close.restype = ctypes.c_int
         self._device = self._lib.pdv_open_channel(b"pdv", board, channel)
@@ -162,10 +167,13 @@ class PdvSerialPort:
 
     def read(self, timeout_s: float) -> bytes:
         """Return the bytes that arrive within timeout_s, possibly none."""
-        # Returns as soon as one byte is waiting, then takes all that are
-        available = self._lib.pdv_serial_wait(self._device, int(timeout_s * MS_PER_S), 1)
-        if available <= 0:
+        # libpdv takes a 0 ms timeout as its 1000 ms default, so wait at least 1 ms. The wait
+        # returns once a byte is waiting; its count may be capped, so ask how many there are
+        timeout_ms = max(1, round(timeout_s * MS_PER_S))
+        waited = self._lib.pdv_serial_wait(self._device, timeout_ms, 1)
+        if waited <= 0:
             return b""
+        available = max(waited, self._lib.pdv_serial_get_numbytes(self._device))
         # libpdv writes a terminating NUL after the bytes it reads
         buffer = ctypes.create_string_buffer(available + 1)
         count = self._lib.pdv_serial_read(self._device, buffer, available)
