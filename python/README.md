@@ -1,7 +1,11 @@
 # nuvu (Python driver)
 
-Low-level Python driver for Nuvu Cameras EMCCD cameras (HNu series), built on
-the Nuvu SDK (`libnuvu`) through ctypes.
+Low-level Python driver for Nuvu Cameras EMCCD cameras (HNu series), in two packages:
+
+- `nuvu`: built on the Nuvu SDK (`libnuvu`) through ctypes; controls the camera and takes images.
+- `nuvu_serial`: controls the camera through its own serial command shell over the EDT
+  grabber's Camera Link serial line, without the SDK, while another program (e.g. edttake)
+  takes the images. See [Serial control](#serial-control-nuvu_serial).
 
 ## Features
 - Detect and open cameras (auto-detect, explicit unit/channel, or from a config file)
@@ -131,16 +135,48 @@ camera.em_gain_requires_cold = True    # put it back
 Every new instance starts from its constructor arguments or config, with the guard on by
 default.
 
+## Serial control (nuvu_serial)
+
+`NuvuSerialCamera` speaks the camera's CCCPv3 shell through libpdv (`/opt/EDTpdv/libpdv.so`),
+on its own handle beside the program that owns the channel's image DMA. It never imports
+`nuvu`, so its process does not load libnuvu. Its methods, units and EM gain guards follow
+`NuvuCamera`; it never reads images.
+
+```python
+from nuvu_serial import NuvuSerialCamera
+
+camera = NuvuSerialCamera.from_config("configs/serial_example.toml")
+camera.connect()            # loads the readout mode; writes no temperature target
+camera.set_target_temperature(-60)
+camera.set_exposure_time(0.0)
+camera.start()              # the grabber program takes the frames
+...
+camera.prepare_shutdown()   # abort, EM gain off, shutter closed, target -55 C
+```
+
+- `commands.toml` (packaged) lists each setting's commands, whether it applies live or needs
+  the acquisition restarted, and where each command is known from: sent by the SDK to this
+  camera, announced by the camera, or used by camstack and not yet seen on this camera.
+- Replies are verified by their checksum; a bad or missing reply is reported and the call
+  returns None or False.
+- `ChannelLock` (`/run/lock/nuvu_pdv<board>_<channel>.lock`) keeps two programs off the same
+  serial line; `connect()` takes it and `disconnect()` releases it. Bench tools take it too.
+- The EM gain minimum is set with the raw register (`sb 4 0`), which the camera accepts warm
+  or cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with
+  the cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
+- Binning is refused: it needs sequencer registers only Nuvu documents.
+- `nuvu_serial.simulator.SimulatedCamera` answers like the camera, for tests without hardware.
+
 ## Testing
 
-Tests in `tests/` use a fake SDK and need no camera. They read `../configs/example.toml`, so
-run them from a checkout of the repository:
+Tests in `tests/` use a fake SDK or the simulated serial shell and need no camera. They read
+the examples in `../configs/`, so run them from a checkout of the repository:
 
 ```bash
 cd python
 pip install ".[dev]"
 python -m pytest
-python -m pylint nuvu tests
-python -m ruff check nuvu tests
+python -m pylint nuvu nuvu_serial tests
+python -m ruff check nuvu nuvu_serial tests
 python -m mypy                      # strict, configured in pyproject.toml
 ```

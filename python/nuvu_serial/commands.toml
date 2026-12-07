@@ -1,0 +1,114 @@
+# Commands of the Nuvu HNü 128 serial shell (CCCPv3, firmware 3.1.72), one entry per setting.
+#
+# get, set  the command text; set takes {value} (and trigger_mode {mode} {images})
+# reply     how the reply's first line reads, see nuvu_serial.camera
+# apply     live: changes while acquiring; restart: stop the acquisition and the grabber,
+#           apply, start both again
+# resets    settings the camera resets as a side effect
+# source    observed: sent to this camera by the Nuvu SDK (round 1 logs, 2026-12-04);
+#           announced: listed in the camera's own reply to ld <mode>;
+#           camstack: used by SCExAO camstack for KalAO's HNü 128, not yet seen on this camera
+
+[settings.exposure_time]
+get = "se"
+set = "se {value:g}"
+reply = "number"
+apply = "live"
+source = "observed"
+
+[settings.waiting_time]
+get = "sw"
+set = "sw {value:g}"
+reply = "number"
+apply = "live"
+source = "observed"
+
+[settings.readout_time]
+get = "rsrt"
+reply = "number"
+apply = "live"
+source = "observed"
+
+[settings.target_temperature]
+get = "rtsp 1"
+set = "tsp 1 {value:g}"
+reply = "indexed"
+apply = "live"
+source = "observed"
+
+[settings.shutter_mode]
+get = "ssm"
+set = "ssm {value:d}"
+reply = "number"
+apply = "live"
+source = "observed"
+
+[settings.trigger_mode]
+get = "stm"
+set = "stm {mode:d} {images:d}"
+reply = "pair"
+apply = "restart"
+source = "observed"
+
+# The calibrated gain works only with the CCD inside the calibration range (-80 to -30 C);
+# the camera answers ERROR outside it. The getter's reply format is camstack's
+[settings.em_gain]
+get = "seg"
+set = "seg {value:d}"
+reply = "em_gain"
+apply = "live"
+source = "camstack"
+
+[settings.em_gain_raw]
+get = "rb 4"
+set = "sb 4 {value:d}"
+reply = "indexed"
+apply = "live"
+source = "observed"
+
+[settings.analog_gain]
+get = "cdsgain"
+set = "cdsgain {value:d}"
+reply = "labelled"
+apply = "restart"
+source = "announced"
+
+[settings.analog_offset]
+get = "cdsoffset"
+set = "cdsoffset {value:d}"
+reply = "labelled"
+apply = "restart"
+source = "announced"
+
+[settings.readout_mode]
+set = "ld {value:d}"
+reply = "fields"
+apply = "restart"
+resets = ["em_gain", "em_gain_raw", "analog_gain", "analog_offset"]
+source = "observed"
+
+# Binning is set through sequencer registers whose meaning only Nuvu documents; until then
+# the readout stays at 1x1
+[settings.binning]
+reply = "none"
+apply = "restart"
+source = "none"
+
+[commands]
+echo_off = "echo 0"
+status = "ss"
+version = "version"
+readout_modes = "ls"
+configuration = "ld 0"
+abort = "abort"
+# camstack's continuous start; not yet seen on this camera
+start_continuous = "re -1"
+
+# The grabber buffer and where the image sits in it, for every EM readout mode at 1x1, as
+# the SDK reported them on 2026-12-04 (status.py)
+[frame]
+buffer_bytes_lines = [256, 134]
+data_region = [0, 4, 128, 130]
+pixel_depth = 16
+taps = 1
+camera_link_mode = "base"
