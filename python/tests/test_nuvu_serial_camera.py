@@ -1,19 +1,10 @@
 """Test NuvuSerialCamera against the simulated serial shell."""
-from pathlib import Path
-
 import pytest
 
 from nuvu_serial import ChannelLock, NuvuSerialCamera, ShutterMode, Temperature, TriggerMode
 from nuvu_serial.camera import READOUT_MODE_TIMEOUT_S
-from nuvu_serial.simulator import (
-    LOADED_READOUT_TIME_MS,
-    PRODUCT_NUMBER,
-    READOUT_TIME_MS,
-    SERIAL_NUMBER,
-    SimulatedCamera,
-)
+from nuvu_serial.simulator import PRODUCT_NUMBER, READOUT_TIME_MS, SERIAL_NUMBER, SimulatedCamera
 
-EXAMPLE_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "serial_example.toml"
 COLD_CCD_C = -60.0
 CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", "ssva 12 3", "ssva 7 3"]
 # Longest readout mode load logged: ld 1, first load after power-up (2026-12-04)
@@ -179,23 +170,6 @@ def test_readout_modes(camera, simulator):
     assert camera.get_readout_mode() == 2
 
 
-def test_readout_setup_is_configurable(make_camera, simulator):
-    """Without the SDK's sequencer writes the readout is slower; the writes are settings."""
-    camera = make_camera(readout_setup=())
-    camera.connect()
-    assert simulator.sent[-1] == "ld 1"
-    assert camera.get_readout_time() == pytest.approx(LOADED_READOUT_TIME_MS)
-
-
-def test_command_end_and_start_are_configurable(make_camera, simulator):
-    """The terminator and start command can follow the bench without a driver change."""
-    camera = make_camera(command_end="\n", start_command="re -2")
-    camera.connect()
-    assert simulator.written[-1] == "ssva 7 3\n"
-    assert camera.start()
-    assert simulator.written[-1] == "re -2\n"
-
-
 def test_readout_mode_timeout_covers_the_logged_loads():
     """A mode load after power-up took 15.3 s; the timeout leaves room for it."""
     assert READOUT_MODE_TIMEOUT_S >= 1.5 * LONGEST_MODE_LOAD_S
@@ -226,13 +200,6 @@ def test_trigger_and_shutter(camera, simulator):
     assert camera.get_shutter_mode() is ShutterMode.CLOSE
     assert camera.set_shutter_mode(ShutterMode.OPEN)
     assert camera.get_shutter_mode() is ShutterMode.OPEN
-
-
-def test_binning_is_refused(camera, simulator):
-    """Binning needs sequencer registers, so nothing is sent."""
-    assert camera.get_binning() == (1, 1)
-    assert not camera.set_binning(2, 2)
-    assert not simulator.sent
 
 
 def test_start_and_abort(camera):
@@ -279,20 +246,3 @@ def test_telemetry(camera):
     assert camera.get_atomic_value("power_supply_temp") == 26.12
     assert camera.get_atomic_value("em_gain") == 1
     assert camera.get_atomic_value("nothing") is None
-
-
-def test_from_config_example(tmp_path):
-    """The example config is accepted."""
-    camera = NuvuSerialCamera.from_config(EXAMPLE_CONFIG, log=False, lock_directory=tmp_path)
-    assert camera.expected_serial == SERIAL_NUMBER
-    assert camera.readout_mode == 1
-    assert camera.edt_config is None
-    assert camera.safe_shutdown_temp == -60.0
-
-
-def test_from_config_refuses_unknown_keys(tmp_path):
-    """A typo in the config is an error, not a silently ignored key."""
-    config = tmp_path / "camera.toml"
-    config.write_text("[camera]\nunit = 0\n", encoding="utf-8")
-    with pytest.raises(TypeError, match="unit"):
-        NuvuSerialCamera.from_config(config, log=False)

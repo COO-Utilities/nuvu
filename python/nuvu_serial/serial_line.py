@@ -88,10 +88,8 @@ def encode_reply(lines: list[str] | tuple[str, ...], ok: bool = True) -> bytes:
 class SerialLine:
     """Sends one command at a time and returns its verified reply."""
 
-    def __init__(self, port: SerialPort, command_end: str = "") -> None:
-        """Wrap port; command_end is added to every command, before the port's terminator."""
+    def __init__(self, port: SerialPort) -> None:
         self._port = port
-        self._command_end = command_end
         self._lock = threading.Lock()
 
     def ask(self, command: str, timeout_s: float) -> list[str]:
@@ -118,7 +116,7 @@ class SerialLine:
     def _exchange(self, command: str, timeout_s: float,
                   complete: Callable[[bytes], object]) -> bytes:
         self._drain()
-        self._port.write(command + self._command_end)
+        self._port.write(command)
         data = b""
         deadline = time.monotonic() + timeout_s
         while not complete(data) and (remaining := deadline - time.monotonic()) > 0:

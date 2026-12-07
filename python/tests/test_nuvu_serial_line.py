@@ -119,15 +119,6 @@ def test_ask_assembles_a_reply_split_across_reads():
     assert port.written == ["rtsp 1"]
 
 
-def test_ask_adds_the_command_end():
-    """The command end goes after every command; the port adds its own terminator."""
-    port = ScriptedPort(encode_reply(["0.000000"]), b"Echo is now off\r\nOK")
-    line = SerialLine(port, command_end="\n")
-    line.ask("se", timeout_s=1.0)
-    line.send("echo 0", wait_s=10.0)
-    assert port.written == ["se\n", "echo 0\n"]
-
-
 def test_ask_drains_leftovers_first():
     """Bytes waiting before a command, e.g. a late reply, are not taken as its reply."""
     port = ScriptedPort(encode_reply(["0.000000"]))

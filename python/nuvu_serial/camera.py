@@ -8,12 +8,10 @@ beside it, unless its comment says otherwise.
 """
 from __future__ import annotations
 
-import subprocess
-import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 from hardware_device_base import HardwareSensorBase
 
@@ -28,31 +26,23 @@ from .serial_line import (
 )
 
 DEFAULT_LOGFILE: Final = __name__.rsplit(".", 1)[-1]
-DEFAULT_INITCAM: Final = "/opt/EDTpdv/initcam"
 # Nuvu's preferred readout mode, valid on every camera (SDK examples)
 DEFAULT_READOUT_MODE: Final = 1
 DEFAULT_TIMEOUT_S: Final = 2.0
 # ld 1 took 15.3 s on the first load after power-up and 5.1 s after that (2026-12-04)
 READOUT_MODE_TIMEOUT_S: Final = 30.0
-INITCAM_TIMEOUT_S: Final = 30.0
 ECHO_WAIT_S: Final = 0.5
-# Added to every command before the EDT config's serial_term. Nothing: Nuvu's own EDT config
-# (nc_16cl.cfg, loaded by the SDK on 2026-12-04) ends commands with serial_term <0a 0d>, the
-# same LF CR that camstack sends to KalAO's HNü 128
-DEFAULT_COMMAND_END: Final = ""
 # Sequencer writes the SDK sends after every readout mode load. They set the 128 x 134 line
 # readout and the 1.907712 ms readout time (524.2 Hz) of every frame taken so far; without
 # them the camera reads 1.949183 ms. Their meaning is not documented
-DEFAULT_READOUT_SETUP: Final = ("ssva 12 3", "ssva 7 3")
+READOUT_SETUP: Final = ("ssva 12 3", "ssva 7 3")
 # camstack's continuous start; not yet seen on this camera
-DEFAULT_START_COMMAND: Final = "re -1"
+START_COMMAND: Final = "re -1"
 # Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
 EM_GAIN_LIMIT: Final = 1000
 EM_GAIN_MINIMUM: Final = 1
 # Warmest CCD temperature at which the camera accepts calibrated EM gain (its reply to ld 1)
 EM_GAIN_MAX_CCD_TEMP: Final = -30.0
-# Below this the detector must not warm up on its own (HNü manual)
-SAFE_SHUTDOWN_TEMP: Final = -60.0
 # The SDK's warm-up target on this camera
 WARMUP_TARGET_TEMP: Final = -55.0
 # The camera's state word in ss while it is not reading out
@@ -61,7 +51,7 @@ MS_PER_S: Final = 1000.0
 
 # Settings that need the readout and the grabber stopped while they change
 RESTART_SETTINGS: Final = frozenset({"readout_mode", "trigger_mode", "analog_gain",
-                                     "analog_offset", "binning"})
+                                     "analog_offset"})
 # What the grabber receives for every EM readout mode at 1x1 after DEFAULT_READOUT_SETUP, as
 # the SDK reported it
 FRAME_BUFFER_BYTES_LINES: Final = (256, 134)
@@ -101,18 +91,13 @@ class NuvuSerialCamera(HardwareSensorBase):
     """A Nuvu HNü camera controlled over Camera Link serial; another program takes images."""
     # pylint: disable=too-many-instance-attributes,too-many-public-methods
 
-    def __init__(self, log: bool = True,  # pylint: disable=too-many-arguments,too-many-locals
+    def __init__(self, log: bool = True,  # pylint: disable=too-many-arguments
                  logfile: str = DEFAULT_LOGFILE, *, expected_serial: str | None = None,
                  board: int = 0, channel: int = 0, readout_mode: int = DEFAULT_READOUT_MODE,
-                 edt_config: str | None = None, library: str = DEFAULT_LIBRARY,
-                 initcam: str = DEFAULT_INITCAM, timeout_s: float = DEFAULT_TIMEOUT_S,
+                 library: str = DEFAULT_LIBRARY, timeout_s: float = DEFAULT_TIMEOUT_S,
                  em_gain_limit: int = EM_GAIN_LIMIT, em_gain_requires_cold: bool = True,
                  em_gain_max_ccd_temp: float = EM_GAIN_MAX_CCD_TEMP,
-                 safe_shutdown_temp: float = SAFE_SHUTDOWN_TEMP,
                  warmup_target_temp: float = WARMUP_TARGET_TEMP,
-                 command_end: str = DEFAULT_COMMAND_END,
-                 readout_setup: Sequence[str] = DEFAULT_READOUT_SETUP,
-                 start_command: str = DEFAULT_START_COMMAND,
                  port_factory: Callable[[int, int], SerialPort] | None = None,
                  lock_directory: Path = LOCK_DIRECTORY) -> None:
         """Set up the driver; nothing is sent until connect().
@@ -121,17 +106,10 @@ class NuvuSerialCamera(HardwareSensorBase):
         :param board: EDT board index
         :param channel: Camera Link channel on the board
         :param readout_mode: readout mode connect() loads
-        :param edt_config: EDT config file initcam loads before the serial line opens; None
-            keeps the board as it is. initcam resets the channel, so never set it while a
-            grabber program runs on the channel
         :param em_gain_limit: highest calibrated EM gain set_em_gain() accepts
         :param em_gain_requires_cold: refuse EM gain above its minimum on a warm CCD
         :param em_gain_max_ccd_temp: warmest CCD temperature that counts as cold
-        :param safe_shutdown_temp: CCD temperature from which the camera may be powered off
         :param warmup_target_temp: target prepare_shutdown() sets
-        :param command_end: added to every command before the EDT config's serial_term
-        :param readout_setup: commands sent after every readout mode load
-        :param start_command: starts a continuous readout
         :param port_factory: opens the serial line for (board, channel); libpdv by default
         """
         super().__init__(log, logfile)
@@ -139,19 +117,13 @@ class NuvuSerialCamera(HardwareSensorBase):
         self.board = board
         self.channel = channel
         self.readout_mode = readout_mode
-        self.edt_config = edt_config
         self.library = library
-        self.initcam = initcam
         self.timeout_s = timeout_s
         self.em_gain_limit = em_gain_limit
         self._em_gain_requires_cold = True
         self.em_gain_requires_cold = em_gain_requires_cold
         self.em_gain_max_ccd_temp = em_gain_max_ccd_temp
-        self.safe_shutdown_temp = safe_shutdown_temp
         self.warmup_target_temp = warmup_target_temp
-        self.command_end = command_end
-        self.readout_setup = tuple(readout_setup)
-        self.start_command = start_command
         self._port_factory = port_factory or self._open_pdv
         self._channel_lock = ChannelLock(board, channel, lock_directory)
         self._line: SerialLine | None = None
@@ -160,20 +132,6 @@ class NuvuSerialCamera(HardwareSensorBase):
         # The camera's replies to version and ld 0, read at connect
         self.versions: dict[str, str] = {}
         self.configuration: dict[str, str] = {}
-
-    @classmethod
-    def from_config(cls, path: str | Path, log: bool = True, logfile: str = DEFAULT_LOGFILE,
-                    **overrides: Any) -> NuvuSerialCamera:
-        """Create a driver from the [camera] table of a TOML file (configs/serial_example.toml).
-
-        Its keys are the constructor's keyword arguments.
-        :raises OSError: if the file cannot be read
-        :raises ValueError: if it is not valid TOML
-        :raises TypeError: on an unknown key
-        """
-        with Path(path).open("rb") as file:
-            settings = tomllib.load(file).get("camera", {})
-        return cls(log, logfile, **settings, **overrides)
 
     @property
     def em_gain_requires_cold(self) -> bool:
@@ -194,19 +152,19 @@ class NuvuSerialCamera(HardwareSensorBase):
     # Connection
 
     def connect(self) -> None:  # pylint: disable=arguments-differ
-        """Take the channel lock, set up the board, open the serial line and check the camera.
+        """Take the channel lock, open the serial line and check the camera.
 
-        Writes nothing that changes the camera's temperature. Stops a running readout and loads
-        the configured readout mode. On any failure the driver stays disconnected.
+        The EDT board must already be set up (initcam) with a config whose serial_term ends
+        commands with LF CR, as Nuvu's nc_16cl.cfg does. Writes nothing that changes the
+        camera's temperature. Stops a running readout and loads the configured readout mode.
+        On any failure the driver stays disconnected.
         """
         if self.is_connected():
             self.report_warning("Already connected")
             return
         try:
             self._channel_lock.acquire()
-            self._run_initcam()
-            self._line = SerialLine(self._port_factory(self.board, self.channel),
-                                    self.command_end)
+            self._line = SerialLine(self._port_factory(self.board, self.channel))
             # The camera echoes commands until told not to; this answer has no checksum
             self._line.send("echo 0", ECHO_WAIT_S)
         except (OSError, RuntimeError) as error:
@@ -259,20 +217,6 @@ class NuvuSerialCamera(HardwareSensorBase):
             self.report_error(message)
         else:
             self.report_info(message)
-
-    def _run_initcam(self) -> None:
-        if self.edt_config is None:
-            return
-        command = [self.initcam, "-u", str(self.board), "-c", str(self.channel),
-                   "-f", self.edt_config]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, check=False,
-                                    timeout=INITCAM_TIMEOUT_S)
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(f"initcam did not finish in {INITCAM_TIMEOUT_S} s") from error
-        if result.returncode != 0:
-            raise RuntimeError(f"initcam failed ({result.returncode}): "
-                               f"{(result.stderr or result.stdout).strip()[-200:]}")
 
     def _open_pdv(self, board: int, channel: int) -> SerialPort:
         return PdvSerialPort(board, channel, self.library)
@@ -358,7 +302,7 @@ class NuvuSerialCamera(HardwareSensorBase):
     def prepare_shutdown(self) -> bool:
         """Stop the readout, switch EM gain off, close the shutter and aim at a warm target.
 
-        Returns once the target is set; the caller watches the CCD warm to safe_shutdown_temp.
+        Returns once the target is set; the caller watches the CCD warm.
         Every step is tried even if one fails.
         """
         results = [self.abort(), self.set_em_gain(EM_GAIN_MINIMUM),
@@ -380,7 +324,7 @@ class NuvuSerialCamera(HardwareSensorBase):
         return self._loaded_mode
 
     def set_readout_mode(self, mode: int) -> bool:
-        """Load a readout mode and apply readout_setup. Refused while reading out.
+        """Load a readout mode and apply READOUT_SETUP. Refused while reading out.
 
         Resets EM gain, analog gain and offset. Takes 5 s, 15 s on the first load after
         power-up.
@@ -391,7 +335,7 @@ class NuvuSerialCamera(HardwareSensorBase):
             return False
         # Loaded but not set up: the readout is not the one the frame constants describe
         self._loaded_mode = None
-        if not all(self._send_command(command) for command in self.readout_setup):
+        if not all(self._send_command(command) for command in READOUT_SETUP):
             return False
         self._loaded_mode = mode
         return True
@@ -455,16 +399,6 @@ class NuvuSerialCamera(HardwareSensorBase):
         """Set the shutter mode."""
         return self._send_command(f"ssm {int(mode)}")
 
-    def get_binning(self) -> tuple[int, int]:
-        """On-chip binning; always 1x1 (see set_binning())."""
-        return 1, 1
-
-    def set_binning(self, bin_x: int, bin_y: int) -> bool:
-        """Refuse: binning needs sequencer registers only Nuvu documents."""
-        self.report_error(f"binning {bin_x}x{bin_y} refused: binning over serial needs "
-                          "sequencer registers Nuvu has not documented")
-        return False
-
     # Acquisition
 
     def is_acquiring(self) -> bool | None:
@@ -481,7 +415,7 @@ class NuvuSerialCamera(HardwareSensorBase):
 
     def start(self) -> bool:
         """Start a continuous readout; the grabber takes the frames."""
-        return self._send_command(self.start_command)
+        return self._send_command(START_COMMAND)
 
     def abort(self) -> bool:
         """Stop the readout, as the SDK does: no more images, then abort."""
