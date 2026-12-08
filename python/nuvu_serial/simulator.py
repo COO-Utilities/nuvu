@@ -1,21 +1,28 @@
 """A simulated HNü 128 serial shell for tests, answering as the real camera did on 2026-12-04.
 
 Replies are copied from the camera's replies in the round 1 SDK logs, except the calibrated EM
-gain query (camstack's format) and the continuous start, not yet seen on this camera.
+gain reply when cold and the continuous start, not yet seen on this camera.
 """
 from __future__ import annotations
 
+import re
+import struct
 from collections.abc import Callable
 from typing import Final
 
-from .serial_line import ENCODING, encode_reply
+from .serial_line import ENCODING, UPLOAD_SEPARATOR, encode_reply
 
 SERIAL_NUMBER: Final = "SN06283454"
 PRODUCT_NUMBER: Final = "HA0128A1VUC000S"
 READOUT_MODES: Final = ("Config", "EM_10MHz_10MHz", "EM_10MHz_5MHz", "EM_10MHz_2MHz",
                         "EM_20MHz_10MHz", "EM_20MHz_5MHz", "EM_20MHz_2MHz")
-# Readout time after ld 1 and the SDK's sequencer writes that follow it
+# Readout time after ld 1 and the SDK's sequencer uploads that follow it, and without them
 READOUT_TIME_MS: Final = 1.907712
+LOADED_READOUT_TIME_MS: Final = 1.949183
+# Sequencer variables after ld 1, as dsv listed them (every other variable is 0)
+SEQUENCER_SIZE: Final = 256
+LOADED_SEQUENCER: Final = {0: 130, 4: 136, 10: 1, 13: 134, 14: 2, 17: 20, 18: 100}
+_UPLOAD_HEADER = re.compile(rb"ssva (\d+) (\d+)")
 CALIBRATION_WARMEST_C: Final = -30.0
 DEFAULT_OFFSET: Final = 5800
 VERSION_LINES: Final = ("", f"Serial number: {SERIAL_NUMBER}",
@@ -49,6 +56,7 @@ class SimulatedCamera:
         self.analog_gain = 1
         self.analog_offset = DEFAULT_OFFSET
         self.acquiring = False
+        self.sequencer = _loaded_sequencer()
         self.sent: list[str] = []
         self.pending = b""
         self.closed = False
@@ -59,8 +67,10 @@ class SimulatedCamera:
             "ld": self._load,
             "se": lambda args: self._number("exposure", args),
             "sw": lambda args: self._number("waiting", args),
-            "rsrt": lambda _: ([f"{READOUT_TIME_MS:.6f}"], True),
-            "ssva": lambda _: ([], True),
+            "rsrt": lambda _: ([f"{self._readout_time():.6f}"], True),
+            # Sent as text, without its values, the camera refuses it (2026-12-08)
+            "ssva": lambda _: ([], False),
+            "dsv": lambda _: ([f"{n}: {value}" for n, value in enumerate(self.sequencer)], True),
             "rtsp": lambda _: ([f"1: {self.target:.3f}"], True),
             "tsp": self._set_target,
             "ssm": self._shutter,
@@ -85,6 +95,23 @@ class SimulatedCamera:
         handler = self._handlers.get(name)
         self.pending += encode_reply(*handler(args)) if handler else encode_reply([], ok=False)
 
+    def write_bytes(self, data: bytes) -> None:
+        """Take a sequencer upload, "ssva <count> <start>" with its values, and queue the reply.
+
+        sent records it as its text header followed by the values, e.g. 'ssva 2 3 [4, 128]'.
+        """
+        header, _, words = data.partition(UPLOAD_SEPARATOR)
+        match = _UPLOAD_HEADER.fullmatch(header)
+        count, start = (int(group) for group in match.groups()) if match else (0, 0)
+        if not match or len(words) != 2 * count or start + count > SEQUENCER_SIZE:
+            self.sent.append(repr(data))
+            self.pending += encode_reply([], ok=False)
+            return
+        values = list(struct.unpack(f"<{count}H", words))
+        self.sent.append(f"{header.decode(ENCODING)} {values}")
+        self.sequencer[start:start + count] = values
+        self.pending += encode_reply([], ok=True)
+
     def read(self, timeout_s: float) -> bytes:  # pylint: disable=unused-argument
         """Return everything the camera has sent and not yet been read."""
         data, self.pending = self.pending, b""
@@ -107,7 +134,11 @@ class SimulatedCamera:
             return [], False
         self.em_raw, self.em_gain = 0, 1
         self.analog_gain, self.analog_offset = 1, DEFAULT_OFFSET
+        self.sequencer = _loaded_sequencer()
         return list(MODE_LINES), True
+
+    def _readout_time(self) -> float:
+        return LOADED_READOUT_TIME_MS if self.sequencer == _loaded_sequencer() else READOUT_TIME_MS
 
     def _number(self, attribute: str, args: list[str]) -> Reply:
         if args:
@@ -133,12 +164,14 @@ class SimulatedCamera:
         return [f"4: {self.em_raw} (25.609 V)"], True
 
     def _calibrated_gain(self, args: list[str]) -> Reply:
-        if self.temperatures[0] > CALIBRATION_WARMEST_C:
+        # Warm, the camera answers the query but refuses every write, even seg 1
+        if args and self.temperatures[0] > CALIBRATION_WARMEST_C:
             return ["emgain: "], False
         if args:
             # The camera's own gain-to-register mapping is not known; any value above 0 does
             self.em_gain = self.em_raw = int(args[0])
-        return [f"emgain: {self.em_gain:.2f}, {self.em_raw}"], True
+        gain = f"{self.em_gain:.1f}"
+        return [f"emgain: {gain}, {gain}, {gain}, {gain}"], True
 
     def _labelled(self, attribute: str, label: str, args: list[str]) -> Reply:
         if args:
@@ -152,3 +185,7 @@ class SimulatedCamera:
     def _abort(self, _: list[str]) -> Reply:
         self.acquiring = False
         return [], True
+
+
+def _loaded_sequencer() -> list[int]:
+    return [LOADED_SEQUENCER.get(n, 0) for n in range(SEQUENCER_SIZE)]

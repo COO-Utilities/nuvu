@@ -8,6 +8,7 @@ from nuvu_serial.serial_line import (
     SerialLine,
     checksum,
     encode_reply,
+    encode_upload,
     parse_reply,
 )
 
@@ -93,12 +94,20 @@ class ScriptedPort:
     def __init__(self, *replies: bytes) -> None:
         self.replies = list(replies)
         self.chunks: list[bytes] = []
-        self.written: list[str] = []
+        self.written: list[str | bytes] = []
         self.closed = False
 
     def write(self, command: str) -> None:
         """Record command and queue its reply in two pieces."""
         self.written.append(command)
+        self._queue_reply()
+
+    def write_bytes(self, data: bytes) -> None:
+        """Record data and queue its reply in two pieces."""
+        self.written.append(data)
+        self._queue_reply()
+
+    def _queue_reply(self) -> None:
         if self.replies:
             reply = self.replies.pop(0)
             self.chunks += [reply[:3], reply[3:]]
@@ -140,6 +149,28 @@ def test_send_stops_at_ok():
     assert port.written == ["echo 0"] and not port.chunks
 
 
+def test_upload_bytes_are_the_sdks():
+    """Header, two line feeds, a NUL, then little-endian 16-bit values, as libnuvu builds them."""
+    assert encode_upload("ssva", 3, (4, 128)) == b"ssva 2 3\n\n\x00\x04\x00\x80\x00"
+
+
+@pytest.mark.parametrize("value", [-1, 65536])
+def test_upload_refuses_values_beyond_16_bits(value):
+    """A value the camera's 16-bit table cannot hold is refused before anything is sent."""
+    with pytest.raises(ValueError, match="ssva values"):
+        encode_upload("ssva", 3, (4, value))
+
+
+def test_upload_sends_bytes_and_checks_the_reply():
+    """An upload goes out as raw bytes and its reply is checked like any other."""
+    port = ScriptedPort(encode_reply([]), encode_reply([], ok=False))
+    line = SerialLine(port)
+    assert not line.upload("ssva", 3, (7, 128), timeout_s=1.0)
+    assert port.written == [encode_upload("ssva", 3, (7, 128))]
+    with pytest.raises(ProtocolError, match="'ssva 2 3': camera answered ERROR"):
+        line.upload("ssva", 3, (7, 128), timeout_s=1.0)
+
+
 def test_close_closes_the_port():
     """Closing the line closes its port."""
     port = ScriptedPort()
@@ -168,6 +199,7 @@ class FakePdvLib:
         self.waiting = waiting
         self.wait_cap = wait_cap
         self.waits: list[int] = []
+        self.binary: list[tuple[bytes, int]] = []
 
     def pdv_serial_wait(self, device, msecs, count):  # pylint: disable=unused-argument
         self.waits.append(msecs)
@@ -175,6 +207,10 @@ class FakePdvLib:
 
     def pdv_serial_get_numbytes(self, device):  # pylint: disable=unused-argument
         return len(self.waiting)
+
+    def pdv_serial_binary_command(self, device, data, size):  # pylint: disable=unused-argument
+        self.binary.append((data, size))
+        return 0
 
     def pdv_serial_read(self, device, buffer, size):  # pylint: disable=unused-argument
         data, self.waiting = self.waiting[:size], self.waiting[size:]
@@ -203,3 +239,11 @@ def test_pdv_read_takes_every_waiting_byte():
     reply = encode_reply(["0.000000"])
     port = fake_pdv_port(FakePdvLib(reply, wait_cap=1))
     assert port.read(1.0) == reply
+
+
+def test_pdv_binary_write_sends_every_byte():
+    """The NUL inside an upload is sent: libpdv gets the full length, not a C string."""
+    lib = FakePdvLib(b"", wait_cap=1)
+    data = encode_upload("ssva", 3, (4, 128))
+    fake_pdv_port(lib).write_bytes(data)
+    assert lib.binary == [(data, len(data))]

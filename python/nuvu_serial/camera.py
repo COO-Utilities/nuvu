@@ -32,10 +32,14 @@ DEFAULT_TIMEOUT_S: Final = 2.0
 # ld 1 took 15.3 s on the first load after power-up and 5.1 s after that (2026-12-04)
 READOUT_MODE_TIMEOUT_S: Final = 30.0
 ECHO_WAIT_S: Final = 0.5
-# Sequencer writes the SDK sends after every readout mode load. They set the 128 x 134 line
-# readout and the 1.907712 ms readout time (524.2 Hz) of every frame taken so far; without
-# them the camera reads 1.949183 ms. Their meaning is not documented
-READOUT_SETUP: Final = ("ssva 12 3", "ssva 7 3")
+# Sequencer variable uploads (start index, values) the SDK sends after every readout mode
+# load, each as "ssva <count> <start>" plus binary values. They set the 128 x 134 line readout
+# and the 1.907712 ms readout time (524.2 Hz) of every frame taken so far; without them the
+# camera reads 136 x 136 lines in 1.949183 ms. By the names ld 1 gives the indices: 3 flush X
+# begin, 4 read X, 9 flush X end, 10 clean X lines, 12 flush Y begin, 13 read Y, 14 overscan
+SEQUENCER_UPLOAD_COMMAND: Final = "ssva"
+READOUT_SETUP: Final = ((3, (4, 128, 0, 0, 0, 0, 3, 1, 0, 0, 128, 6)),
+                        (3, (7, 128, 0, 0, 0, 0, 0)))
 # camstack's continuous start; not yet seen on this camera
 START_COMMAND: Final = "re -1"
 # Nuvu: stay below 1000 unless photon counting (HNü manual 4.3)
@@ -52,8 +56,8 @@ MS_PER_S: Final = 1000.0
 # Settings that need the readout and the grabber stopped while they change
 RESTART_SETTINGS: Final = frozenset({"readout_mode", "trigger_mode", "analog_gain",
                                      "analog_offset"})
-# What the grabber receives for every EM readout mode at 1x1 after DEFAULT_READOUT_SETUP, as
-# the SDK reported it
+# What the grabber receives for every EM readout mode at 1x1 after READOUT_SETUP, as the SDK
+# reported it
 FRAME_BUFFER_BYTES_LINES: Final = (256, 134)
 FRAME_DATA_REGION: Final = (0, 4, 128, 130)  # x offset, y offset, width, height in pixels
 PIXEL_DEPTH: Final = 16
@@ -157,7 +161,8 @@ class NuvuSerialCamera(HardwareSensorBase):
         The EDT board must already be set up (initcam) with a config whose serial_term ends
         commands with LF CR, as Nuvu's nc_16cl.cfg does. Writes nothing that changes the
         camera's temperature. Stops a running readout and loads the configured readout mode.
-        On any failure the driver stays disconnected.
+        On any failure the driver stays disconnected; if the expected camera answered, it is
+        first left stopped, EM gain register 0 and shutter closed.
         """
         if self.is_connected():
             self.report_warning("Already connected")
@@ -174,6 +179,11 @@ class NuvuSerialCamera(HardwareSensorBase):
         if not self._identify():
             self._release("Connect failed: see the errors above")
             return
+        if not self._set_up():
+            # The camera answers, so it can still be made safe before the line closes
+            self._make_safe()
+            self._release("Connect failed: see the errors above")
+            return
         self.report_info(f"Connected to {self.get_model()} {self.get_serial_number()}")
 
     def _identify(self) -> bool:
@@ -185,6 +195,9 @@ class NuvuSerialCamera(HardwareSensorBase):
         if self.expected_serial is not None and serial != self.expected_serial:
             self.report_error(f"camera {serial} is not the expected {self.expected_serial}")
             return False
+        return True
+
+    def _set_up(self) -> bool:
         # ld 0: the camera's setup, "CCDType: CCD60", "TempCCDRange: -120, 35", ...
         self.configuration = _fields(self._ask("ld 0", READOUT_MODE_TIMEOUT_S))
         if not self.configuration:
@@ -305,9 +318,13 @@ class NuvuSerialCamera(HardwareSensorBase):
         Returns once the target is set; the caller watches the CCD warm.
         Every step is tried even if one fails.
         """
+        results = [self._make_safe(), self.set_target_temperature(self.warmup_target_temp)]
+        return all(results)
+
+    def _make_safe(self) -> bool:
+        """Stop the readout, zero the EM gain register and close the shutter, each tried."""
         results = [self.abort(), self.set_em_gain(EM_GAIN_MINIMUM),
-                   self.set_shutter_mode(ShutterMode.CLOSE),
-                   self.set_target_temperature(self.warmup_target_temp)]
+                   self.set_shutter_mode(ShutterMode.CLOSE)]
         return all(results)
 
     # Readout
@@ -335,9 +352,40 @@ class NuvuSerialCamera(HardwareSensorBase):
             return False
         # Loaded but not set up: the readout is not the one the frame constants describe
         self._loaded_mode = None
-        if not all(self._send_command(command) for command in READOUT_SETUP):
+        if not all(self._upload(start, values) for start, values in READOUT_SETUP):
+            return False
+        if not self._sequencer_matches(READOUT_SETUP):
             return False
         self._loaded_mode = mode
+        return True
+
+    def _upload(self, start: int, values: tuple[int, ...]) -> bool:
+        """Upload sequencer variables; True if the camera answered OK with a valid checksum."""
+        if self._line is None:
+            self.report_error("Camera is not connected")
+            return False
+        label = f"{SEQUENCER_UPLOAD_COMMAND} {len(values)} {start}"
+        try:
+            self._line.upload(SEQUENCER_UPLOAD_COMMAND, start, values, self.timeout_s)
+        except (OSError, ProtocolError) as error:
+            self.report_error(str(error))
+            return False
+        self.report_debug(f"{label!r} {values} -> OK")
+        return True
+
+    def _sequencer_matches(self, uploads: tuple[tuple[int, tuple[int, ...]], ...]) -> bool:
+        """Read the sequencer variables back and check that the uploads, in order, took."""
+        expected: dict[int, int] = {}
+        for start, values in uploads:
+            expected.update(zip(range(start, start + len(values)), values))
+        # dsv: "0: 130", "1: 0", ... one line per variable
+        listed = _fields(self._ask("dsv"))
+        wrong = {index: listed.get(str(index)) for index, value in expected.items()
+                 if listed.get(str(index)) != str(value)}
+        if wrong:
+            self.report_error(f"sequencer variables differ from the upload: read {wrong}, "
+                              f"expected {expected}")
+            return False
         return True
 
     def get_readout_time(self) -> float | None:
@@ -434,7 +482,7 @@ class NuvuSerialCamera(HardwareSensorBase):
             return None
         if int(raw) == 0:
             return EM_GAIN_MINIMUM
-        # seg: "emgain: 100.00, ..." (camstack's format; not yet seen on this camera)
+        # seg: "emgain: 1.0, 1.0, 1.0, 1.0" (warm, 2026-12-04; not yet seen above 1)
         gain = self._ask_number("seg")
         return None if gain is None else round(gain)
 
