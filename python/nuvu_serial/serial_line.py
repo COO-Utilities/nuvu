@@ -12,9 +12,10 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import re
+import struct
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Final, Protocol, Self, TextIO
@@ -24,6 +25,10 @@ DEFAULT_LIBRARY: Final = "/opt/EDTpdv/libpdv.so"
 LOCK_DIRECTORY: Final = Path("/run/lock")
 ENCODING: Final = "latin1"
 LINE_END: Final = b"\r\n"
+# An upload is a text header, this separator, then the values as little-endian 16-bit words,
+# as the Nuvu SDK's sendPartialSeqVars builds it. The header's line ends tell the camera that
+# binary data follows; nothing is sent after the values
+UPLOAD_SEPARATOR: Final = b"\n\n\0"
 CHECKSUM_MASK: Final = 0xFFFF
 # Leftover bytes, such as the CR LF after a checksum, are drained before each command for at
 # most DRAIN_LIMIT_S, so that a noisy line cannot stall every command. Two bytes take 0.2 ms
@@ -45,6 +50,9 @@ class SerialPort(Protocol):
 
     def write(self, command: str) -> None:
         """Send command; the port adds the line terminator."""
+
+    def write_bytes(self, data: bytes) -> None:
+        """Send data exactly as given, with no terminator."""
 
     def read(self, timeout_s: float) -> bytes:
         """Return the bytes that arrive within timeout_s, possibly none."""
@@ -78,6 +86,19 @@ def parse_reply(data: bytes) -> list[str]:
     return lines
 
 
+def encode_upload(command: str, start: int, values: Sequence[int]) -> bytes:
+    """Return the bytes that upload values to the camera's table from index start.
+
+    :raises ValueError: if a value does not fit in 16 bits
+    """
+    try:
+        words = struct.pack(f"<{len(values)}H", *values)
+    except struct.error as error:
+        raise ValueError(f"{command} values {tuple(values)}: {error}") from None
+    header = f"{command} {len(values)} {start}".encode(ENCODING)
+    return header + UPLOAD_SEPARATOR + words
+
+
 def encode_reply(lines: list[str] | tuple[str, ...], ok: bool = True) -> bytes:
     """Return a reply as the camera sends it, for the simulator and tests."""
     body = b"".join(line.encode(ENCODING) + LINE_END for line in lines)
@@ -97,26 +118,41 @@ class SerialLine:
 
         :raises ProtocolError: if no complete, valid OK reply arrives within timeout_s
         """
-        with self._lock:
-            data = self._exchange(command, timeout_s, _REPLY_END.search)
-        try:
-            return parse_reply(data)
-        except ProtocolError as error:
-            raise ProtocolError(f"{command!r}: {error}") from None
+        return self._ask(command, lambda: self._port.write(command), timeout_s)
+
+    def upload(self, command: str, start: int, values: Sequence[int],
+               timeout_s: float) -> list[str]:
+        """Upload values to the camera's table from index start and return the reply lines.
+
+        :raises ValueError: if a value does not fit in 16 bits
+        :raises ProtocolError: if no complete, valid OK reply arrives within timeout_s
+        """
+        data = encode_upload(command, start, values)
+        label = f"{command} {len(values)} {start}"
+        return self._ask(label, lambda: self._port.write_bytes(data), timeout_s)
 
     def send(self, command: str, wait_s: float) -> None:
         """Send a command whose reply has no checksum (echo 0) and discard its reply."""
         with self._lock:
-            self._exchange(command, wait_s, lambda data: data.rstrip().endswith(b"OK"))
+            self._exchange(lambda: self._port.write(command), wait_s,
+                           lambda data: data.rstrip().endswith(b"OK"))
 
     def close(self) -> None:
         """Close the port."""
         self._port.close()
 
-    def _exchange(self, command: str, timeout_s: float,
+    def _ask(self, label: str, write: Callable[[], None], timeout_s: float) -> list[str]:
+        with self._lock:
+            data = self._exchange(write, timeout_s, _REPLY_END.search)
+        try:
+            return parse_reply(data)
+        except ProtocolError as error:
+            raise ProtocolError(f"{label!r}: {error}") from None
+
+    def _exchange(self, write: Callable[[], None], timeout_s: float,
                   complete: Callable[[bytes], object]) -> bytes:
         self._drain()
-        self._port.write(command)
+        write()
         data = b""
         deadline = time.monotonic() + timeout_s
         while not complete(data) and (remaining := deadline - time.monotonic()) > 0:
@@ -143,6 +179,9 @@ class PdvSerialPort:
         self._lib.pdv_open_channel.restype = ctypes.c_void_p
         self._lib.pdv_serial_command.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         self._lib.pdv_serial_command.restype = ctypes.c_int
+        self._lib.pdv_serial_binary_command.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                                        ctypes.c_int]
+        self._lib.pdv_serial_binary_command.restype = ctypes.c_int
         self._lib.pdv_serial_wait.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
         self._lib.pdv_serial_wait.restype = ctypes.c_int
         self._lib.pdv_serial_read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
@@ -162,6 +201,14 @@ class PdvSerialPort:
         """
         if self._lib.pdv_serial_command(self._device, command.encode(ENCODING)) != 0:
             raise OSError(f"libpdv could not send {command!r}")
+
+    def write_bytes(self, data: bytes) -> None:
+        """Send data exactly as given; libpdv adds no terminator.
+
+        :raises OSError: if libpdv refuses it
+        """
+        if self._lib.pdv_serial_binary_command(self._device, data, len(data)) != 0:
+            raise OSError(f"libpdv could not send {data[:24]!r}")
 
     def read(self, timeout_s: float) -> bytes:
         """Return the bytes that arrive within timeout_s, possibly none."""

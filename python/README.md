@@ -164,9 +164,14 @@ camera.prepare_shutdown()   # stop, EM gain off, shutter closed, target -55 C
   cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with the
   cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
 - Every readout mode load (`ld <mode>`, 5 s; 15 s the first time after power-up) is followed
-  by the SDK's sequencer writes (`READOUT_SETUP`: `ssva 12 3`, `ssva 7 3`). They give
-  the 128 x 134 line readout at 1.907712 ms (524.2 Hz) that every frame so far was taken with,
-  and that `FRAME_BUFFER_BYTES_LINES` and `FRAME_DATA_REGION` describe.
+  by the SDK's two sequencer uploads (`READOUT_SETUP`), then a `dsv` read back that checks
+  them. They give the 128 x 134 line readout at 1.907712 ms (524.2 Hz) that every frame so
+  far was taken with, and that `FRAME_BUFFER_BYTES_LINES` and `FRAME_DATA_REGION` describe.
+  An upload is binary, as the SDK sends it: `ssva <count> <start>`, LF LF, a NUL, then the
+  values as little-endian 16-bit words, through `pdv_serial_binary_command`. The camera
+  refuses `ssva` sent as text.
+- If connect fails after the expected camera has answered, the driver first stops the
+  readout, zeroes the EM gain register and closes the shutter.
 - The EDT config's `serial_term` ends each command: Nuvu's `nc_16cl.cfg` uses `<0a 0d>`. The
   driver does not run initcam: whoever owns the grabber sets up the board, before the grabber
   starts.

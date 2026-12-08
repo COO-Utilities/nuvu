@@ -2,11 +2,22 @@
 import pytest
 
 from nuvu_serial import ChannelLock, NuvuSerialCamera, ShutterMode, Temperature, TriggerMode
-from nuvu_serial.camera import READOUT_MODE_TIMEOUT_S
-from nuvu_serial.simulator import PRODUCT_NUMBER, READOUT_TIME_MS, SERIAL_NUMBER, SimulatedCamera
+from nuvu_serial.camera import READOUT_MODE_TIMEOUT_S, READOUT_SETUP
+from nuvu_serial.serial_line import UPLOAD_SEPARATOR
+from nuvu_serial.simulator import (
+    LOADED_READOUT_TIME_MS,
+    PRODUCT_NUMBER,
+    READOUT_TIME_MS,
+    SERIAL_NUMBER,
+    SimulatedCamera,
+)
 
 COLD_CCD_C = -60.0
-CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", "ssva 12 3", "ssva 7 3"]
+# The simulator records an upload as its header and values
+UPLOADS = [f"ssva {len(values)} {start} {list(values)}" for start, values in READOUT_SETUP]
+CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", *UPLOADS, "dsv"]
+SAFE_COMMANDS = ["re 0", "abort", "sb 4 0", "ssm -2"]
+SHUTTER_OPEN = 2
 # Longest readout mode load logged: ld 1, first load after power-up (2026-12-04)
 LONGEST_MODE_LOAD_S = 15.3
 # MFRATE of the frames taken through the SDK in November
@@ -74,9 +85,47 @@ def test_connect_refuses_another_camera(make_camera, simulator, tmp_path):
     camera.connect()
     assert not camera.is_connected()
     assert simulator.closed
-    assert "ld 1" not in simulator.sent
+    assert simulator.sent == ["echo 0", "version"]
     with ChannelLock(0, 0, tmp_path):
         pass
+
+
+def test_refused_upload_fails_connect_and_leaves_the_camera_safe(make_camera, simulator,
+                                                                 tmp_path):
+    """The camera answered, so a failed setup still stops it, zeroes EM gain and shuts."""
+    simulator.shutter = SHUTTER_OPEN
+    simulator.write_bytes = lambda data: simulator.write("ssva")
+    camera = make_camera()
+    camera.connect()
+    assert not camera.is_connected()
+    assert simulator.sent[-len(SAFE_COMMANDS):] == SAFE_COMMANDS
+    assert simulator.shutter == -2 and simulator.em_raw == 0
+    assert simulator.closed
+    with ChannelLock(0, 0, tmp_path):
+        pass
+
+
+def test_upload_that_does_not_read_back_fails_connect(make_camera, simulator):
+    """Values the camera stored differently, e.g. byte-swapped, fail the setup."""
+    upload = simulator.write_bytes
+
+    def swapped(data: bytes) -> None:
+        header, separator, words = data.partition(UPLOAD_SEPARATOR)
+        upload(header + separator + bytes(b for pair in zip(words[1::2], words[::2])
+                                          for b in pair))
+    simulator.write_bytes = swapped
+    camera = make_camera()
+    camera.connect()
+    assert not camera.is_connected()
+    assert "dsv" in simulator.sent
+    assert simulator.sent[-len(SAFE_COMMANDS):] == SAFE_COMMANDS
+
+
+def test_readout_setup_sets_the_readout_time(simulator):
+    """Without the uploads the camera reads out more slowly; the simulator follows the log."""
+    simulator.write("ld 1")
+    simulator.write("rsrt")
+    assert f"{LOADED_READOUT_TIME_MS:.6f}".encode() in simulator.pending
 
 
 def test_connect_refuses_a_held_channel(make_camera, simulator, tmp_path):
@@ -166,6 +215,7 @@ def test_readout_modes(camera, simulator):
                                           5: "EM_20MHz_5MHz", 6: "EM_20MHz_2MHz"}
     simulator.analog_gain = 4
     assert camera.set_readout_mode(2)
+    assert simulator.sent[-4:] == ["ld 2", *UPLOADS, "dsv"]
     assert camera.get_analog_gain() == 1
     assert camera.get_readout_mode() == 2
 
