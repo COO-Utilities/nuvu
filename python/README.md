@@ -1,7 +1,11 @@
 # nuvu (Python driver)
 
-Low-level Python driver for Nuvu Cameras EMCCD cameras (HNu series), built on
-the Nuvu SDK (`libnuvu`) through ctypes.
+Low-level Python driver for Nuvu Cameras EMCCD cameras (HNu series), in two packages:
+
+- `nuvu`: built on the Nuvu SDK (`libnuvu`) through ctypes; controls the camera and takes images.
+- `nuvu_serial`: controls the camera through its own serial command shell over the EDT
+  grabber's Camera Link serial line, without the SDK, while another program (e.g. edttake)
+  takes the images. See [Serial control](#serial-control-nuvu_serial).
 
 ## Features
 - Detect and open cameras (auto-detect, explicit unit/channel, or from a config file)
@@ -131,16 +135,54 @@ camera.em_gain_requires_cold = True    # put it back
 Every new instance starts from its constructor arguments or config, with the guard on by
 default.
 
+## Serial control (nuvu_serial)
+
+`NuvuSerialCamera` speaks the camera's CCCPv3 shell through libpdv (`/opt/EDTpdv/libpdv.so`),
+on its own handle beside the program that owns the channel's image DMA. It never imports
+`nuvu`, so its process does not load libnuvu. It never reads images.
+
+```python
+from nuvu_serial import NuvuSerialCamera, ShutterMode
+
+# The EDT board must be set up first: initcam -u 0 -c 0 -f <cfg with serial_term <0a 0d>>
+camera = NuvuSerialCamera(expected_serial="SN06283454", board=0, channel=0)
+camera.connect()            # loads the readout mode; writes no temperature target
+camera.set_target_temperature(-60)
+camera.set_shutter_mode(ShutterMode.OPEN)
+camera.start()              # the grabber program takes the frames
+...
+camera.prepare_shutdown()   # stop, EM gain off, shutter closed, target -55 C
+```
+
+- `serial_line.py`: the reply format (lines, OK or ERROR, then a 16-bit checksum), the libpdv
+  port, and `ChannelLock` (`/run/lock/nuvu_pdv<board>_<channel>.lock`), which keeps two
+  programs off the same serial line. `connect()` takes it; bench tools take it too.
+- `camera.py`: one method per setting, each sending its command inline with the camera's
+  reply beside it. Commands not yet seen on this camera say so in a comment.
+  `RESTART_SETTINGS` lists the settings that need the readout stopped while they change.
+- The EM gain minimum zeroes the raw register (`sb 4 0`), which the camera accepts warm or
+  cold. Higher gains use the calibrated command, refused above `em_gain_limit` and, with the
+  cold guard on, while the CCD is warmer than `em_gain_max_ccd_temp`.
+- Every readout mode load (`ld <mode>`, 5 s; 15 s the first time after power-up) is followed
+  by the SDK's sequencer writes (`READOUT_SETUP`: `ssva 12 3`, `ssva 7 3`). They give
+  the 128 x 134 line readout at 1.907712 ms (524.2 Hz) that every frame so far was taken with,
+  and that `FRAME_BUFFER_BYTES_LINES` and `FRAME_DATA_REGION` describe.
+- The EDT config's `serial_term` ends each command: Nuvu's `nc_16cl.cfg` uses `<0a 0d>`. The
+  driver does not run initcam: whoever owns the grabber sets up the board, before the grabber
+  starts.
+- No binning: it needs sequencer registers only Nuvu documents.
+- `simulator.py`: `SimulatedCamera` answers like the camera, for tests without hardware.
+
 ## Testing
 
-Tests in `tests/` use a fake SDK and need no camera. They read `../configs/example.toml`, so
-run them from a checkout of the repository:
+Tests in `tests/` use a fake SDK or the simulated serial shell and need no camera. They read
+the examples in `../configs/`, so run them from a checkout of the repository:
 
 ```bash
 cd python
 pip install ".[dev]"
 python -m pytest
-python -m pylint nuvu tests
-python -m ruff check nuvu tests
+python -m pylint nuvu nuvu_serial tests
+python -m ruff check nuvu nuvu_serial tests
 python -m mypy                      # strict, configured in pyproject.toml
 ```
