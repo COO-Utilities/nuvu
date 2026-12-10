@@ -151,6 +151,7 @@ def test_temperatures(camera, simulator):
     """Each component's temperature comes from its place in the status reply."""
     assert camera.get_temperature() == 10.4
     assert camera.get_temperature(Temperature.HEATSINK) == 20.92
+    assert camera.get_temperatures() == dict(zip(Temperature, simulator.temperatures))
     assert camera.get_target_temperature() == simulator.target
     assert camera.set_target_temperature(-60)
     assert simulator.sent[-1] == "tsp 1 -60"
@@ -286,6 +287,7 @@ def test_commands_need_a_connection(make_camera, simulator):
     """A disconnected driver sends nothing."""
     camera = make_camera()
     assert camera.get_temperature() is None
+    assert camera.get_temperatures() is None
     assert not camera.set_em_gain(1)
     assert not simulator.sent
 

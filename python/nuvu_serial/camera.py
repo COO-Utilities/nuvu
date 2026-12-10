@@ -296,12 +296,19 @@ class NuvuSerialCamera(HardwareSensorBase):
 
     def get_temperature(self, component: Temperature = Temperature.CCD) -> float | None:
         """Temperature of one component."""
+        temperatures = self.get_temperatures()
+        return None if temperatures is None else temperatures[component]
+
+    def get_temperatures(self) -> dict[Temperature, float] | None:
+        """Temperature of every component, from one status query."""
         # ss: "T: 10.40, 24.00, 26.12, 38.67, 20.92" in Temperature's order
-        temperatures = _fields(self._ask("ss")).get("T", "").split(",")
+        values = _fields(self._ask("ss")).get("T", "").split(",")
         try:
-            return float(temperatures[component])
-        except (IndexError, ValueError):
-            self.report_error(f"no {component.name.lower()} temperature in the status")
+            if len(values) < len(Temperature):
+                raise ValueError(f"{len(values)} values")
+            return {component: float(values[component]) for component in Temperature}
+        except ValueError as error:
+            self.report_error(f"no temperatures in the status ({error})")
             return None
 
     def get_target_temperature(self) -> float | None:
