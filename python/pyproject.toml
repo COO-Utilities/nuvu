@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=77.0"]
+requires = ["setuptools>=77.0", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nuvu"
-version = "0.1.0"
+# Version is taken from the latest git tag (e.g. v1.0.0) by setuptools-scm.
+dynamic = ["version"]
 description = "Low-level Python driver for Nuvu Cameras EMCCD cameras, through the Nuvu SDK or Camera Link serial"
 authors = [
     { name="Prakriti Gupta", email="pgupta@caltech.edu" }
@@ -56,3 +57,7 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["nuvu.nuvu_camera", "nuvu_serial.camera"]
 disallow_subclassing_any = false
+
+[tool.setuptools_scm]
+# The version comes from git tags; the repo root is above this folder.
+root = ".."
