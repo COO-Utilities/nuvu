@@ -348,10 +348,10 @@ class NuvuSerialCamera(HardwareSensorBase):
         return self._loaded_mode
 
     def set_readout_mode(self, mode: int) -> bool:
-        """Load a readout mode and apply READOUT_SETUP. Refused while reading out.
+        """Load a readout mode, apply READOUT_SETUP and zero the EM gain register.
 
-        Resets EM gain, analog gain and offset. Takes 5 s, 15 s on the first load after
-        power-up.
+        Refused while reading out. Resets analog gain and offset. Fails if the EM gain register
+        does not read back 0. Takes 5 s, 15 s on the first load after power-up.
         """
         # ld <mode> prints progress, then the mode's sequencer variables and commands. A
         # refused load leaves the camera in its old mode
@@ -363,7 +363,21 @@ class NuvuSerialCamera(HardwareSensorBase):
             return False
         if not self._sequencer_matches(READOUT_SETUP):
             return False
+        # A load applies the mode's own EM gain, which is not known to be the minimum
+        if not self._zero_em_gain():
+            return False
         self._loaded_mode = mode
+        return True
+
+    def _zero_em_gain(self) -> bool:
+        """Zero the raw EM gain register and check that it reads back 0."""
+        if not self.set_em_gain(EM_GAIN_MINIMUM):
+            return False
+        # The raw register, not the calibrated gain, which the camera does not support warm
+        raw = self._ask_number("rb 4")
+        if raw is None or int(raw) != 0:
+            self.report_error(f"EM gain register reads {raw} after zeroing it, not 0")
+            return False
         return True
 
     def _upload(self, start: int, values: tuple[int, ...]) -> bool:

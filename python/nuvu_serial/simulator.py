@@ -53,6 +53,10 @@ class SimulatedCamera:
         self.trigger = "0 1"
         self.em_raw = 0
         self.em_gain = 1
+        # Raw EM gain register a mode load leaves; the camera's own value is not known
+        self.loaded_em_raw = 0
+        # False keeps the raw register as it is through sb, like a write that did not take
+        self.em_raw_writable = True
         self.analog_gain = 1
         self.analog_offset = DEFAULT_OFFSET
         self.acquiring = False
@@ -132,7 +136,7 @@ class SimulatedCamera:
             return list(SETUP_LINES), True
         if self.acquiring or not 0 < mode < len(READOUT_MODES):
             return [], False
-        self.em_raw, self.em_gain = 0, 1
+        self.em_raw, self.em_gain = self.loaded_em_raw, 1
         self.analog_gain, self.analog_offset = 1, DEFAULT_OFFSET
         self.sequencer = _loaded_sequencer()
         return list(MODE_LINES), True
@@ -160,7 +164,8 @@ class SimulatedCamera:
         return [self.trigger], True
 
     def _set_raw_gain(self, args: list[str]) -> Reply:
-        self.em_raw = int(args[1])
+        if self.em_raw_writable:
+            self.em_raw = int(args[1])
         return [f"4: {self.em_raw} (25.609 V)"], True
 
     def _calibrated_gain(self, args: list[str]) -> Reply:

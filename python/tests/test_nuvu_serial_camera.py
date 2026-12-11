@@ -15,7 +15,8 @@ from nuvu_serial.simulator import (
 COLD_CCD_C = -60.0
 # The simulator records an upload as its header and values
 UPLOADS = [f"ssva {len(values)} {start} {list(values)}" for start, values in READOUT_SETUP]
-CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", *UPLOADS, "dsv"]
+MODE_LOAD_COMMANDS = [*UPLOADS, "dsv", "sb 4 0", "rb 4"]
+CONNECT_COMMANDS = ["echo 0", "version", "ld 0", "ss", "ld 1", *MODE_LOAD_COMMANDS]
 SAFE_COMMANDS = ["re 0", "abort", "sb 4 0", "ssm -2"]
 SHUTTER_OPEN = 2
 # Longest readout mode load logged: ld 1, first load after power-up (2026-12-04)
@@ -216,9 +217,25 @@ def test_readout_modes(camera, simulator):
                                           5: "EM_20MHz_5MHz", 6: "EM_20MHz_2MHz"}
     simulator.analog_gain = 4
     assert camera.set_readout_mode(2)
-    assert simulator.sent[-4:] == ["ld 2", *UPLOADS, "dsv"]
+    assert simulator.sent[-6:] == ["ld 2", *MODE_LOAD_COMMANDS]
     assert camera.get_analog_gain() == 1
     assert camera.get_readout_mode() == 2
+
+
+def test_readout_mode_zeroes_the_em_gain_a_load_leaves(camera, simulator):
+    """Whatever EM gain the mode brings, the register is 0 before the load counts as done."""
+    simulator.loaded_em_raw = 3000
+    assert camera.set_readout_mode(4)
+    assert simulator.em_raw == 0
+    assert camera.get_readout_mode() == 4
+
+
+def test_readout_mode_fails_if_em_gain_stays_up(camera, simulator):
+    """A register that does not read back 0 fails the load, so no readout follows it."""
+    simulator.loaded_em_raw = 3000
+    simulator.em_raw_writable = False
+    assert not camera.set_readout_mode(4)
+    assert camera.get_readout_mode() is None
 
 
 def test_readout_mode_timeout_covers_the_logged_loads():
