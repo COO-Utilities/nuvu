@@ -1,5 +1,7 @@
 # nuvu
 
+[![TeamCity](https://img.shields.io/github/checks-status/COO-Utilities/nuvu/main?label=TeamCity)](http://plum.caltech.edu:8112/buildConfiguration/CooUtilities_nuvu) [![version](https://img.shields.io/github/v/tag/COO-Utilities/nuvu?sort=semver&label=version)](https://github.com/COO-Utilities/nuvu/tags) ![python](https://img.shields.io/badge/python-%E2%89%A53.12-blue) <!-- teamcity-status -->
+
 Software for Nuvu Cameras EMCCD cameras (currently an HNu 128, SN06283454,
 CCD60 128x128 detector, Camera Link through an EDT frame grabber).
 
